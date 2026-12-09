@@ -1,0 +1,29 @@
+# The port's own switches (0 off, 1 on).
+# debug: the debug menu, bestiary, wardrobe, Choose Level, frame dumps and logs.
+# logs:  the log file on its own.
+debug=0
+# fps_limit: the most frames a second the game draws; 0 for no limit.
+# aim_at_target: 1 puts a pad skill cast at a spot (Ember Strike, say) on the
+# highlighted foe; 0 casts it a set distance ahead, as the console did.
+aim_at_target=1
+# mods_menu: 1 shows the mods page before the game; 0 skips it and starts
+# without any mods.
+mods_menu=0
+# second_screen: 1 shows the minimap on a second display (a two-screen handheld);
+# 0 keeps it off that screen.
+second_screen=0
+# fps: 1 shows the frame-rate counter from the start (L3 shows and hides it in the game).
+fps=0
+# Smooth mode (the 30 fps lock): 3D at 80% with its own 4x MSAA, the HUD at full 640x480.
+render_scale=0.8
+scene_msaa=4
+frame_lock=30
+fps_limit=0
+map_res=256
+particles=0.6
+logs=0
+# The CPU limit while the game runs, in MHz (1800 keeps it below the heat throttling; 1992 is the top).
+cpu_max=1800
+# The window surface without MSAA: the 3D world keeps its own (scene_msaa); the HUD looks the same and the
+# minimap pass costs a quarter of the GPU time.
+msaa=0

@@ -1,0 +1,50 @@
+name: Bug report
+description: Something went wrong in Torchlight for the RG353V (setup, crash, black screen, graphics, sound, controls...)
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Please attach the log file** - without it most problems can't be tracked down.
+
+        The log is `log.txt` in the `torchlight` folder of your ports folder. If the first start's setup stopped
+        with a message, please copy that message.
+
+        If the problem is in Torchlight Rekindled itself (not in one of the changes listed in this project's
+        README), it may belong at https://github.com/GreenSwampDweller/torchlight-rekindled instead.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem, and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps that lead to the problem, and whether it happens every time.
+
+  - type: input
+    id: device
+    attributes:
+      label: Device and firmware
+      placeholder: "RG353V, ArkOS 02092025, PortMaster 2026.11"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Port version
+      description: "In torchlight/VERSION"
+      placeholder: "v1.0.0"
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach log.txt (drag the file here) or paste it.

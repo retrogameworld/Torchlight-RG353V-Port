@@ -1,0 +1,26 @@
+Torchlight for the RG353V: what is in this port, and under which licences
+=========================================================================
+
+The program (torchlight) is Torchlight Rekindled (https://github.com/GreenSwampDweller/torchlight-rekindled,
+GPL-3.0, see LICENSE) with this port's changes (GPL-3.0; the source is at
+https://github.com/retrogameworld/Torchlight-RG353V-Port). Built into it:
+
+  OGRE 14 (static)               MIT                 licences/OGRE-LICENSE.txt
+  ParticleUniverse (static)      MIT                 licences/ParticleUniverse-LICENSE.txt
+  stb_vorbis (static)            public domain / MIT licences/stb-LICENSE.txt
+  GCC's C++ runtime (static)     GPL-3.0 with the GCC Runtime Library Exception
+  Aileron Regular (the overlay's font, as a picture of its letters; by Sora Sagano)   CC0 1.0 (public domain)
+
+Used from the handheld's own system, not shipped: SDL2 (zlib), FreeType (FTL), zlib, ALSA (LGPL-2.1+), the GPU
+driver's EGL and OpenGL ES.
+
+Beside it:
+  RTShaderLib/   OGRE's shader library (MIT)
+  ui_pack/       Torchlight Rekindled's interface pack, drawn by its scripts/build_ui_pack.py (GPL-3.0); used only
+                 with a PC Pak.zip, never with the Xbox 360 one
+  setup/         this port's first-start setup; setup/tiles/*.png are this port's own drawings of the RG353V's
+                 buttons and of the RG353V itself (GPL-3.0)
+  licences/Rekindled-THIRD_PARTY_NOTICES.md   Torchlight Rekindled's own list
+
+No part of the game is included. Torchlight is a trademark of its owners; Xbox 360 is a trademark of
+Microsoft; Anbernic is a trademark of its owner. This project is not affiliated with or endorsed by any of them.

@@ -1,0 +1,181 @@
+# Torchlight for the RG353V - Torchlight Rekindled built for ArkOS
+
+**Torchlight** (Runic Games, 2009) as it was on the **Xbox 360**, on the **Anbernic RG353V** (ArkOS), as a
+PortMaster-style port: unzip it into your ports folder, copy in your own game files, and it shows up under
+**Ports**, with the console's controls and interface on the built-in pad, the RG353V's own button letters, and a
+steady 30 fps.
+
+![Torchlight on the RG353V](docs/Torchlight.png)
+
+| | |
+|---|---|
+| ![The main menu on the RG353V](docs/title.png) | ![Orden Mines, floor 1, on the RG353V](docs/level.png) |
+
+*Screenshots as the RG353V draws them (640 x 480): the main menu, and the Orden Mines with the RG353V's B button.*
+
+**This is a build of [Torchlight Rekindled](https://github.com/GreenSwampDweller/torchlight-rekindled)** by
+**GreenSwampDweller** and its contributors: an engine that reads your own copy of Torchlight and follows Runic's
+Xbox 360 version of the game (its gamepad controls, interface, pet and armour sets), drawing with OGRE 14 and
+ParticleUniverse. Rekindled runs on the Switch, Android, Windows and Linux; this project makes it run, and play
+well, on ArkOS on the RG353V's small ARM CPU and OpenGL ES GPU. All the credit for the engine goes to its authors.
+
+**No game files are or will be included.** You need your own copy of **Torchlight for the Xbox 360** (Xbox Live
+Arcade): its `pak.zip` and `music/` folder.
+
+## What's new in v1.0.0 (2026-12-09)
+- First release: Torchlight Rekindled of 2026-12-04 (`fc706d6`) for ArkOS, with everything in
+  [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindled), tested on the RG353V.
+
+## Differences from Torchlight Rekindled
+
+| | Torchlight Rekindled | This port |
+|---|---|---|
+| Platform | Switch, Android, iOS, Windows, Linux PCs | ArkOS handhelds (aarch64, glibc 2.30), the screen through SDL2's KMSDRM and EGL, OpenGL ES |
+| Frame rate on the RG353V | (no ArkOS build) | a vblank-locked **30 fps**: each frame shown for two refreshes |
+| Picture | full resolution | the 3D world at 80% with its own 4x MSAA, the HUD and text sharp at 640 x 480 |
+| Screen shape | 16:9 | the interface fitted to the 4:3 640 x 480 screen |
+| Button pictures | Xbox's (A B X Y, LB RB LT RT) | the RG353V's by place: **B** bottom, **A** right, **Y** left, **X** top, **L1 R1 L2 R2**; the RG353V drawn in How To Play |
+| Heavy fights | | a pile-up governor that trims particles, outlines and far animation only while a crowded fight drops frames |
+| New things appearing | shader compiles and loads mid-play | a saved shader cache; each level warmed up behind its loading screen |
+| Clocks | the system's | CPU held at 1800 MHz (below the heat throttling), GPU and memory at full clock while it runs, put back after |
+| Names | the system keyboard | an on-screen keyboard driven by the pad |
+| Volume buttons | | a volume bar in the corner |
+| Quitting | the menu | also **Select + Start** (held half a second; it saves on the way) |
+| Updating | download a new version | hold **L1** while starting Torchlight |
+
+Everything else is Torchlight Rekindled as it is.
+
+## Requirements
+- **Your own copy of Torchlight for the Xbox 360**: `pak.zip` (about 140 MB) and the `music/` folder (15 `.ogg`
+  files). The PC versions' `Pak.zip` is **not** supported by this port (it has no console interface).
+- **An Anbernic RG353V with ArkOS** (tested: ArkOS 02092025, PortMaster 2026.11). Other RK3566 devices on ArkOS
+  (RG353VS/M/P, RG503, RGB30) should work but are untested.
+
+## Setup
+1. **Download** **Torchlight_RG353V_v1.0.0.zip** from
+   [Releases](https://github.com/retrogameworld/Torchlight-RG353V-Port/releases).
+2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS
+   `roms/ports`, or `roms2/ports` with two SD cards). You get:
+   ```
+   ports/
+     Torchlight.sh            <- the game
+     images/Torchlight.png    <- its picture in the game list
+     torchlight/
+       torchlight             <- the program
+       setup/                 <- the first start's setup
+       update.sh              <- the updater (hold L1 while starting Torchlight)
+       RTShaderLib/  ui_pack/  config.default.txt  README.txt  licences ...
+   ```
+3. **Copy your game files** into `ports/torchlight/`: **`pak.zip`** and the **`music`** folder from your Xbox 360
+   copy of Torchlight.
+4. **Restart EmulationStation** (or update the game list): **Torchlight** appears under **Ports**.
+
+**The first start** checks your files and sets them up, on screen, in about 20 seconds:
+- `pak.zip` is checked (the Xbox 360 release's is recognised; any other is tested as an archive);
+- **the RG353V's button letters** are drawn into the button icons, the texts that name Xbox buttons are changed
+  (LB -> L1 ...), and the RG353V is drawn into How To Play's controller picture. These are this port's own
+  drawings (`torchlight/setup/tiles/`), pasted into **your** copy; the five files it changes are kept as they were
+  in `torchlight/setup/original.zip`;
+- the `music` folder is checked (the game also runs without it, without the level themes);
+- Torchlight's picture is added to the ports' game list.
+
+After that the game starts straight away. If you copy in a different `pak.zip`, the setup runs again by itself.
+
+## Updating to a new version
+With Wi-Fi on, **hold L1 while starting Ports > Torchlight**. It checks this repository's latest release and, if
+it's newer, downloads it and replaces the program and the port's files; then the game starts as usual. It never
+touches your `pak.zip`, `music/`, saves (`save/`) or settings (`config.txt`). Or download the new zip and unzip it
+over the old one. What changed is in [CHANGELOG.md](CHANGELOG.md).
+
+## Controls
+The game shows the RG353V's letters (B bottom, A right, Y left, X top). Main menu > **Help & Controls** shows them
+in the game.
+
+| Button | In the game | In menus |
+|---|---|---|
+| Left stick / D-pad | move | move |
+| **B** | interact / pick up | accept |
+| **Y** | attack | |
+| **A**, **X**, **L2**, **R2** | skills (put on the buttons in the Skills menu) | A: back |
+| **L1 / R1** | drink a health / mana potion | change tab |
+| Right stick | zoom the camera | |
+| **R3** | automap | |
+| D-pad **Up / Down** | the pet's stance / send the pet to town | |
+| **Select** | inventory and the other menus | |
+| **Start** | options menu | |
+| **L3** | show / hide the frame rate | |
+| **Select + Start** | **quit** (held half a second; the game saves on the way) | |
+
+Names (a new character) are typed on an on-screen keyboard: B types, Y deletes, X switches letters, Start is done, A cancels.
+
+## Settings
+`ports/torchlight/config.txt` (made from `config.default.txt` on the first start; an update never replaces it):
+
+| Setting | Default | What |
+|---|---|---|
+| `render_scale` | `0.8` | the 3D world's resolution, a share of the screen (0.5-1.0); the HUD stays at 640 x 480 |
+| `scene_msaa` | `4` | anti-aliasing of the 3D world (0, 2, 4) |
+| `frame_lock` | `30` | the frame-rate lock (each frame shown for two refreshes) |
+| `particles` | `0.6` | how many particles, a share of the game's |
+| `map_res` | `256` | the projected light maps' resolution |
+| `cpu_max` | `1800` | the CPU limit in MHz while it runs (1992 is the top, but heats up and throttles) |
+| `fps` | `0` | `1` shows the frame-rate counter from the start (L3 toggles it) |
+| `aim_at_target` | `1` | a skill cast at a spot lands on the highlighted foe; `0` casts it ahead, as the console did |
+
+## Known issues
+- **Tested on the RG353V (ArkOS) only.**
+- The heaviest crowded fights can still drop below 30 fps for moments (the RK3566 slows down when it is hot).
+- Only the Xbox 360 `pak.zip` is supported.
+
+## How it works
+Torchlight Rekindled is written for the Switch, Android and desktops. The RG353V has a 1.8 GHz four-core
+Cortex-A55, a Mali-G52 that speaks OpenGL ES, 2 GB of memory and, on ArkOS, a 2019 Ubuntu base with glibc 2.30.
+
+- **Built for a 2019 system:** a crosstool-ng GCC 14 cross compiler with glibc 2.30 and Linux 4.19 headers,
+  the C++ runtime linked in statically; headers from Debian 10's arm64 packages; the device's own SDL2, FreeType
+  and zlib at run time. The program needs nothing newer than glibc 2.29.
+- **OGRE on KMSDRM:** a new OGRE EGL window for ArkOS takes the screen through SDL2's KMSDRM video driver and
+  OpenGL ES, presents on the display's vblank, and paces frames to it.
+- **30 fps that holds:** the 3D scene is drawn into its own render target at 80% with 4x MSAA, and the HUD over it
+  at 640 x 480; particles, projector light maps and per-frame upkeep made cheaper; a pile-up governor for
+  crowded fights; steady clocks below the heat throttling. The stages and measurements are in
+  [docs/PERF.md](docs/PERF.md).
+- **No hitches:** shaders are compiled when first needed and cached to `shadercache.bin`; each level's materials,
+  characters, effects and sounds are made ready behind its loading screen.
+- **4:3:** the console interface's layouts placed for 640 x 480.
+- **The RG353V's buttons:** the port's input reads SDL2's game controller by place, as the Xbox 360 game was made
+  for; the first start paints the RG353V's letters into your own copy's button icons.
+
+## Source code and licence
+The port's source is in [`source`](source): the new files laid out as in Rekindled's tree
+([`source/arkos`](source/arkos)), the edits to Rekindled and OGRE as scripts that apply them
+([`source/scripts/arkos_mods.py`](source/scripts/arkos_mods.py), [`source/scripts/mods`](source/scripts/mods)),
+the build scripts, and the launcher, setup and updater ([`source/port`](source/port)). The full difference from
+Rekindled `fc706d6` after a build, OGRE included, is
+[`source/changes-vs-rekindled-fc706d6.patch`](source/changes-vs-rekindled-fc706d6.patch) (it also holds Rekindled's
+own `patches/`, which its build applies). It is **open source under the GNU GPL version 3**, as Torchlight
+Rekindled is (see [LICENSE](LICENSE) and `source/port/torchlight/THIRD_PARTY_NOTICES.txt`).
+
+To build, on x86-64 Linux (Debian 12/13 or WSL2), as root:
+```sh
+bash source/scripts/build-toolchain.sh        # GCC 14 + glibc 2.30 aarch64 cross compiler (crosstool-ng; ~30 min, once)
+bash source/scripts/fetch-sysroot-extras.sh   # Debian 10 arm64 headers (drm, gbm, EGL, GLES, ALSA, udev)
+TL_DEVICE_SDL=<libSDL2-2.0.so.0 copied from the handheld> bash source/scripts/tl-sysroot.sh
+bash source/scripts/fetch-source.sh           # Torchlight Rekindled fc706d6 with OGRE and ParticleUniverse
+bash source/scripts/build-tl.sh               # -> source/dist/
+bash source/make-release.sh                   # -> dist/Torchlight_RG353V_<version>.zip
+```
+
+The source contains no game files or game art.
+
+## Credits
+- **Torchlight Rekindled** by GreenSwampDweller and its contributors, GPL-3.0: the engine and almost everything you
+  see ([github.com/GreenSwampDweller/torchlight-rekindled](https://github.com/GreenSwampDweller/torchlight-rekindled))
+- **OGRE** (MIT), **ParticleUniverse** (MIT), **stb_vorbis** (public domain / MIT); **SDL2**, **FreeType**, **zlib**
+  from the handheld's system; the overlay's font **Aileron** by Sora Sagano (CC0)
+- **PortMaster**: the launcher follows its conventions (`control.txt`, gptokeyb)
+- RG353V port: the ArkOS back end, the speed work, the launcher, setup and scripts by retrogameworld (GitHub
+  [retrogameworld](https://github.com/retrogameworld), Reddit [u/evillurkz](https://www.reddit.com/user/evillurkz))
+
+Torchlight is a trademark of its owners; Xbox 360 is a trademark of Microsoft; Anbernic is a trademark of its
+owner. This project is not affiliated with or endorsed by any of them, nor by Runic Games.
