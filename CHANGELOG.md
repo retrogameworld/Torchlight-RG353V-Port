@@ -3,6 +3,15 @@
 What changed in each release of Torchlight for the RG353V (Torchlight Rekindled built for ArkOS). The newest is at
 the top.
 
+## v1.0.1 (2026-12-09)
+- **Fixed: the hero invisible but for his weapon** (in town and in dungeons, after a level loads). The level
+  warm-up's step that hands characters to GPU skinning behind the loading screen caused it; it is off now
+  (`TL_WQC_VARIANTS_OFF=1` in the launcher). The rest of the warm-up stays.
+- **Install straight from your Xbox 360 dump:** put Torchlight's `58410A7E` folder (or the package file inside it)
+  into `ports/torchlight/xbox360/`. The first start finds the package by its contents, takes `pak.zip` and the
+  music out of it with every block checked against the package's own SHA-1 hashes, then sets them up as before.
+  Copying in `pak.zip` and `music/` yourself still works.
+
 ## v1.0.0 (2026-12-09)
 First release: Torchlight Rekindled of 2026-12-04 (`fc706d6`) built for ArkOS, tested on the RG353V (ArkOS,
 PortMaster 2026.11).
@@ -14,5 +23,5 @@ PortMaster 2026.11).
 - **The interface fitted to the 4:3 screen**; the RG353V's button letters and colours in the game (drawn into your
   own pak.zip on the first start), and the RG353V in How To Play.
 - **Volume bar, on-screen keyboard** for names; Select + Start quits; L3 shows the frame rate.
-- **Easy install:** unzip into ports, copy in pak.zip and music/, start. The first start checks the files and
+- **Easy install:** unzip into ports, copy in your game, start. The first start checks the files and
   sets them up; hold L1 while starting to update.

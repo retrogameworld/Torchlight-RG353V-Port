@@ -16,12 +16,14 @@ Everything is included except the game itself: you need your own copy of Torchli
 INSTALL
   1. Unzip the release into your ports folder (roms/ports, or roms2/ports with two SD cards):
      Torchlight.sh, this "torchlight" folder and images/Torchlight.png.
-  2. Copy two things from your Xbox 360 copy of Torchlight into this folder (ports/torchlight/):
-       pak.zip   the game's archive (about 140 MB)
-       music/    the music folder (15 .ogg files: the level themes aren't in pak.zip)
+  2. Put Torchlight from your Xbox 360 dump into torchlight/xbox360/: its 58410A7E folder, or just the one
+     big file (about 200 MB) inside it, from Content/0000000000000000/58410A7E/000D0000/ on the Xbox 360's
+     hard drive or USB stick. Names don't matter.
+     (Already have pak.zip and music/ taken out of it? Copy those into this folder instead.)
   3. Restart EmulationStation (or update the game list) and start Ports > Torchlight.
 
-  The first start checks your files and sets them up (about 20 seconds, shown on screen): it draws the
+  The first start takes pak.zip and the music out of your package (every block checked), checks them and sets
+  them up (about a minute, shown on screen); afterwards the xbox360 folder can be deleted. It draws the
   RG353V's button letters and the RG353V itself (in How To Play) into your pak.zip. The five files it changes
   are kept as they were in setup/original.zip. After that the game starts straight away. It runs the setup
   again by itself if you copy in a different pak.zip.
@@ -53,7 +55,9 @@ SETTINGS (config.txt; the defaults are in config.default.txt)
   fps=1              the frame-rate counter from the start (L3 toggles it)
 
 TROUBLESHOOTING
-  "Your Torchlight game files are missing": pak.zip must be in ports/torchlight itself, not a subfolder.
+  "Your Torchlight game files are missing": no Torchlight package in torchlight/xbox360/ (the 200 MB file from
+     58410A7E/000D0000/) and no pak.zip in ports/torchlight itself.
+  "couldn't be read": the package is damaged (a block failed its check): copy it again from your dump.
   "not the Xbox 360 release's pak.zip": this port needs the Xbox 360 version's archive (a PC Pak.zip has no
      console interface).
   Black screen, back to the menu: look at log.txt in this folder.

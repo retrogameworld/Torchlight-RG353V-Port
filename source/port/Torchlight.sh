@@ -85,6 +85,10 @@ $ESUDO chmod 666 $CAPFILE 2>/dev/null
 # (x0.45 at level 2, x0.25 at level 3) and half-rate skeleton poses from 7 / 4 units away from the hero.
 export TL_WPB_SCALE2="${TL_WPB_SCALE2:-0.45}" TL_WPB_SCALE3="${TL_WPB_SCALE3:-0.25}"
 export TL_WPC_FAR2="${TL_WPC_FAR2:-7}" TL_WPC_FAR3="${TL_WPC_FAR3:-4}"
+# The level warm-up's step that hands the level's characters to GPU skinning behind the loading screen (and makes
+# their outline, shadow and highlight shaders ahead) left the hero invisible but for his weapon: off (v1.0.1).
+# The rest of the warm-up stays on; the shader cache covers most of what that step made ahead.
+export TL_WQC_VARIANTS_OFF="${TL_WQC_VARIANTS_OFF:-1}"
 
 # Select + Start ends the game, as in every PortMaster port (gptokeyb's hotkey kill).
 $GPTOKEYB "torchlight" &

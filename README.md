@@ -20,11 +20,16 @@ ParticleUniverse. Rekindled runs on the Switch, Android, Windows and Linux; this
 well, on ArkOS on the RG353V's small ARM CPU and OpenGL ES GPU. All the credit for the engine goes to its authors.
 
 **No game files are or will be included.** You need your own copy of **Torchlight for the Xbox 360** (Xbox Live
-Arcade): its `pak.zip` and `music/` folder.
+Arcade), from a dump of your console: drop it in, and the port takes the game's files out of it by itself.
 
-## What's new in v1.0.0 (2026-12-09)
-- First release: Torchlight Rekindled of 2026-12-04 (`fc706d6`) for ArkOS, with everything in
-  [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindled), tested on the RG353V.
+## What's new in v1.0.1 (2026-12-09)
+- **Fixed: the hero was invisible but for his weapon** after a level loaded (a step of the level warm-up; now off).
+- **Install straight from your Xbox 360 dump:** put Torchlight's folder (or its package file) from the dump into
+  `ports/torchlight/xbox360/`; the first start takes `pak.zip` and the music out of it, checking every block. No
+  PC tools needed.
+
+v1.0.0 (2026-12-09): the first release, Torchlight Rekindled of 2026-12-04 (`fc706d6`) for ArkOS, with everything
+in [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindled), tested on the RG353V.
 
 ## Differences from Torchlight Rekindled
 
@@ -46,13 +51,15 @@ Arcade): its `pak.zip` and `music/` folder.
 Everything else is Torchlight Rekindled as it is.
 
 ## Requirements
-- **Your own copy of Torchlight for the Xbox 360**: `pak.zip` (about 140 MB) and the `music/` folder (15 `.ogg`
-  files). The PC versions' `Pak.zip` is **not** supported by this port (it has no console interface).
+- **Your own copy of Torchlight for the Xbox 360** (Xbox Live Arcade), from a dump of your console: on its hard
+  drive or USB stick the game is **one file of about 200 MB** with a long hex name, in
+  `Content/0000000000000000/58410A7E/000D0000/` (`58410A7E` is Torchlight's title ID). The PC versions' `Pak.zip`
+  is **not** supported by this port (it has no console interface).
 - **An Anbernic RG353V with ArkOS** (tested: ArkOS 02092025, PortMaster 2026.11). Other RK3566 devices on ArkOS
   (RG353VS/M/P, RG503, RGB30) should work but are untested.
 
 ## Setup
-1. **Download** **Torchlight_RG353V_v1.0.0.zip** from
+1. **Download** **Torchlight_RG353V_v1.0.1.zip** from
    [Releases](https://github.com/retrogameworld/Torchlight-RG353V-Port/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS
    `roms/ports`, or `roms2/ports` with two SD cards). You get:
@@ -62,15 +69,21 @@ Everything else is Torchlight Rekindled as it is.
      images/Torchlight.png    <- its picture in the game list
      torchlight/
        torchlight             <- the program
+       xbox360/               <- put Torchlight from your Xbox 360 dump here
        setup/                 <- the first start's setup
        update.sh              <- the updater (hold L1 while starting Torchlight)
        RTShaderLib/  ui_pack/  config.default.txt  README.txt  licences ...
    ```
-3. **Copy your game files** into `ports/torchlight/`: **`pak.zip`** and the **`music`** folder from your Xbox 360
-   copy of Torchlight.
+3. **Copy Torchlight from your Xbox 360 dump** into `ports/torchlight/xbox360/`: its **`58410A7E`** folder, or
+   just the one big file inside it (from `Content/0000000000000000/58410A7E/000D0000/`). Names don't matter: the
+   port finds the package by what is inside it. (Already have `pak.zip` and `music/` taken out? Copy those into
+   `ports/torchlight/` instead.)
 4. **Restart EmulationStation** (or update the game list): **Torchlight** appears under **Ports**.
 
-**The first start** checks your files and sets them up, on screen, in about 20 seconds:
+**The first start** checks your files and sets them up, on screen, in about a minute:
+- `pak.zip` and the `music` folder are taken out of your Xbox 360 package into `ports/torchlight/`, every block
+  checked against the package's own SHA-1 hashes (afterwards the `xbox360` folder can be deleted: the game no
+  longer needs it);
 - `pak.zip` is checked (the Xbox 360 release's is recognised; any other is tested as an archive);
 - **the RG353V's button letters** are drawn into the button icons, the texts that name Xbox buttons are changed
   (LB -> L1 ...), and the RG353V is drawn into How To Play's controller picture. These are this port's own

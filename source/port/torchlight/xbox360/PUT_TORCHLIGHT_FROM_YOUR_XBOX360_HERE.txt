@@ -1,0 +1,14 @@
+Put Torchlight from your Xbox 360 dump into this folder.
+
+On the Xbox 360 (hard drive or USB stick) Torchlight is one file of about 200 MB with a long hex name, in:
+
+  Content/0000000000000000/58410A7E/000D0000/
+
+Copy the whole 58410A7E folder here, or just that one file. Folder and file names don't matter: the port finds
+the package by what is inside it.
+
+Then start Ports > Torchlight. The first start takes pak.zip and the music out of the package (every block is
+checked), sets them up for the RG353V, and starts the game. Afterwards this folder isn't needed any more: you can
+delete what you put in it.
+
+The port reads your own copy of the game; it contains none of it.

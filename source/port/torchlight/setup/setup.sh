@@ -1,6 +1,8 @@
 #!/bin/bash
 # Torchlight for the RG353V: the first start's setup, run by Torchlight.sh before every start (it returns at
 # once when nothing changed). Its output goes to the screen.
+#   0. with no pak.zip yet: finds Torchlight's package from your Xbox 360 dump (ports/torchlight/xbox360/, at any
+#      depth, whatever its name) and takes pak.zip and music/ out of it (setup/xbox360.py, every block checked);
 #   1. finds your pak.zip (the Xbox 360 release's game archive) in ports/torchlight and checks it;
 #   2. makes the handheld's changes to it (setup/patch_pak.py: the RG353V's buttons in the icons and texts),
 #      keeping the five original files in setup/original.zip;
@@ -27,16 +29,51 @@ echo "  Torchlight - setup"
 echo "  =================="
 echo ""
 if [ -z "$PAK" ]; then
-  echo "  Your Torchlight game files are missing."
+  # Torchlight from an Xbox 360 dump: its package file (found by its contents, in xbox360/ at any depth or
+  # beside the program), with pak.zip and music/ taken out of it.
+  PLACES=("$G/xbox360")
+  while IFS= read -r f; do PLACES+=("$f"); done < <(find "$G" -maxdepth 1 -type f -size +50M 2>/dev/null)
+  echo "  Looking for Torchlight from your Xbox 360..."
+  PKG=$(python3 "$S/xbox360.py" find "${PLACES[@]}" 2>/dev/null)
+  if [ -z "$PKG" ]; then
+    echo ""
+    echo "  Your Torchlight game files are missing."
+    echo ""
+    echo "  Copy Torchlight from your Xbox 360 dump into"
+    echo "  ports/torchlight/xbox360/ : its 58410A7E folder, or just"
+    echo "  the one big file inside it (about 200 MB, from"
+    echo "  Content/0000000000000000/58410A7E/000D0000/)."
+    echo ""
+    echo "  (Or copy pak.zip and the music folder, if you have them,"
+    echo "  into ports/torchlight/.)  See ports/torchlight/README.txt."
+    exit 1
+  fi
+  echo "  Found: ${PKG#$G/}"
+  FREE=$(df -Pk "$G" | awk 'NR==2 {print $4}')
+  if [ -n "$FREE" ] && [ "$FREE" -lt 409600 ]; then
+    echo ""
+    echo "  Not enough free space on the SD card: 400 MB are needed"
+    echo "  to take the game out and set it up. Free some space and start again."
+    exit 1
+  fi
+  echo "  Taking out pak.zip and the music (about a minute)..."
+  X="$G/.xbox360-out"
+  rm -rf "$X"
+  if ! python3 "$S/xbox360.py" extract "$PKG" "$X"; then
+    rm -rf "$X"
+    echo ""
+    echo "  Your Torchlight package couldn't be read. Copy it again"
+    echo "  from your Xbox 360 dump and start again."
+    exit 1
+  fi
+  mkdir -p "$G/music"
+  mv -f "$X"/music/* "$G/music/" 2>/dev/null
+  mv -f "$X/pak.zip" "$G/pak.zip"
+  rm -rf "$X"
+  sync
+  PAK="$G/pak.zip"
+  FROM_PACKAGE=1
   echo ""
-  echo "  Copy these two from the Xbox 360 version of Torchlight"
-  echo "  into ports/torchlight/ (next to the 'torchlight' program):"
-  echo ""
-  echo "    pak.zip   the game's archive (about 140 MB)"
-  echo "    music/    the music folder (15 .ogg files)"
-  echo ""
-  echo "  See ports/torchlight/README.txt."
-  exit 1
 fi
 
 echo "  Checking your pak.zip ($(( $(stat -c %s "$PAK") / 1048576 )) MB)..."
@@ -117,8 +154,8 @@ echo ""
 if [ "${OGGS:-0}" -ge 15 ]; then
   echo "  Music: $OGGS tracks. OK."
 else
-  echo "  Music: ${OGGS:-0} of 15 tracks found. Copy the game's music/ folder"
-  echo "  into ports/torchlight/ to hear the level themes. (The game runs without it.)"
+  echo "  Music: ${OGGS:-0} of 15 tracks found. Without the music/ folder"
+  echo "  the levels are silent but for their sounds. (The game runs without it.)"
   sleep 4
 fi
 
@@ -149,5 +186,11 @@ fi
 echo "$(stat -c '%s %Y' "$PAK")" > "$STAMP_FILE"
 echo ""
 echo "  Setup done. Starting Torchlight..."
+if [ -n "$FROM_PACKAGE" ]; then
+  echo ""
+  echo "  (The Xbox 360 package isn't needed any more: you can delete"
+  echo "  ports/torchlight/xbox360/ to free $(( $(du -sk "$G/xbox360" 2>/dev/null | cut -f1) / 1024 )) MB.)"
+  sleep 4
+fi
 sleep 3
 exit 0
