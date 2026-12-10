@@ -3,6 +3,28 @@
 What changed in each release of Torchlight for the RG353V (Torchlight Rekindled built for ArkOS). The newest is at
 the top.
 
+## v1.0.2 (2026-12-10)
+- **The right button letters.** PortMaster maps the RG353V's pad by its printed letters (the game's A is the
+  RG353V's A, on the right), but the button pictures were drawn by the Xbox pad's places, so every prompt showed the
+  wrong letter (confirm said B, delete said X). The icons now show A B X Y in the RG353V's colours on the right
+  buttons, and the texts that had been changed to "Press B" are back to "Press A". Copies set up by v1.0.0-v1.0.1
+  are put right by the first start (no need of the original files). On Load Character, **Y** deletes a hero.
+- **The hero no longer turns invisible** after a level loads: the level warm-up now leaves OGRE's GPU-skinning
+  choice for each character right (the v1.0.1 workaround is gone; the whole warm-up runs again).
+- **Fewer stutters in play**: file lookups that walked all 22,000 archive entries (a monster's first appearance, a
+  loot item's first drop, the first spawner missile) are indexed once; a gold pickup or a kill no longer rebuilds
+  the closed inventory menu; the missile list and the loot tables are made behind the loading screen.
+- **The pet no longer shakes**: route following aimed too short a way ahead for 30 fps, so the wolf (and monsters)
+  zig-zagged; it no longer walks on the spot when held; its walk / run / idle changes blend; the hero's shadow is
+  drawn every frame.
+- **No repeating flash in town**: a hidden character's looping cast (Alric's henchman at the start of a new game)
+  no longer spawns its effect.
+- **The intro story** shows its text at once, with the A button beside Continue.
+- **Menu sounds everywhere**: the scroll click in the main menu, Load Character, Help & Controls and New Character
+  (it never played: the main menu's check read the wrong value), and the open / close sounds on Load Character,
+  Help, New Character, the waypoint menu and the NPC quest dialog. The on-screen keyboard's legend shows the right
+  letters.
+
 ## v1.0.1 (2026-12-09)
 - **Fixed: the hero invisible but for his weapon** (in town and in dungeons, after a level loads). The level
   warm-up's step that hands characters to GPU skinning behind the loading screen caused it; it is off now

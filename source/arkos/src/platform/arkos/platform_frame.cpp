@@ -82,6 +82,11 @@ struct Pacing {
     uint32_t pipe_bits = 0;
     bool have_seq = false;
     uint32_t last_seq = 0;  // the vblank count read right after the last swap
+    int64_t last_seq_ns = 0;  // that vblank's kernel time stamp
+    // tl_arkos_paced_delta(): the present it last measured from.
+    bool paced_have = false;
+    uint32_t paced_seq = 0;
+    int64_t paced_ns = 0;
     // The lock.
     int lock = 0;      // config.txt frame_lock
     int interval = 1;  // vblanks a present
@@ -118,7 +123,8 @@ double ms(int64_t ns, unsigned count) {
 // DRM_IOCTL_WAIT_VBLANK on the active CRTC: `type` _DRM_VBLANK_RELATIVE (0 = the count now, no wait)
 // or _DRM_VBLANK_ABSOLUTE (until that count; at once if it has passed). No event is asked for, so SDL's
 // page-flip events on the same descriptor are untouched.
-bool wait_vblank(uint32_t type, uint32_t sequence, uint32_t* reached) {
+// `stamp_ns` (optional): the time of that vblank, as the kernel stamped it.
+bool wait_vblank(uint32_t type, uint32_t sequence, uint32_t* reached, int64_t* stamp_ns = nullptr) {
     Pacing& p = g_pacing;
     if (p.drm_fd < 0) return false;
     drm_wait_vblank vbl;
@@ -131,6 +137,10 @@ bool wait_vblank(uint32_t type, uint32_t sequence, uint32_t* reached) {
     } while (result != 0 && (errno == EINTR || errno == EAGAIN));
     if (result != 0) return false;
     if (reached != nullptr) *reached = vbl.reply.sequence;
+    if (stamp_ns != nullptr) {
+        *stamp_ns = static_cast<int64_t>(vbl.reply.tval_sec) * 1000000000LL +
+                    static_cast<int64_t>(vbl.reply.tval_usec) * 1000LL;
+    }
     return true;
 }
 
@@ -358,7 +368,9 @@ void flush_present() {
 
     if (!p.vblank_tried) open_vblank();
     uint32_t seq = 0;
-    if (p.drm_fd >= 0 && wait_vblank(_DRM_VBLANK_RELATIVE, 0, &seq)) {
+    int64_t seq_ns = 0;
+    if (p.drm_fd >= 0 && wait_vblank(_DRM_VBLANK_RELATIVE, 0, &seq, &seq_ns)) {
+        p.last_seq_ns = seq_ns;
         if (p.have_seq) {
             const uint32_t d = seq - p.last_seq;
             s.vblank_sum += d;
@@ -489,6 +501,40 @@ extern "C" void tl_arkos_flush_present() { flush_present(); }
 extern "C" void tl_arkos_hold_level_start() {
     if (std::getenv("TL_HOLD_OFF") != nullptr) return;
     g_hold_state = 1;
+}
+
+// renderer_world.cpp's main loop (scripts/mods/wqe_paced_delta.py): the frame's time for the game.
+// Under the frame lock every frame is shown on a vblank, `interval` vblanks after the one before, but
+// the loop reads its clock before the deferred present's vblank wait (mid-frame), so the measured time
+// swings with whatever the frame did before that wait (25-41 ms around 33.3 at frame_lock=30). Moved
+// by that time, every unit's step on screen swings with it while the frames come evenly: a walking pet
+// shakes. Here, under the lock: the time between the vblanks of the last two presents (kernel stamps),
+// which is how far apart the last two frames were shown (2 vblanks = 33.3 ms in steady play, 3 after a
+// late frame). The measured time where there is no such pair: no lock, no vblank counter, no present
+// since the last call (frames held behind the loading screen) or a gap over 12 vblanks (a load).
+// TL_PACED_DELTA_OFF=1: the measured time always (A/B).
+extern "C" float tl_arkos_paced_delta(float measured) {
+    static const bool off = [] {
+        const char* v = std::getenv("TL_PACED_DELTA_OFF");
+        return v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
+    }();
+    Pacing& p = g_pacing;
+    if (off || p.mode == LockMode::Off || !p.have_seq) {
+        p.paced_have = false;
+        return measured;
+    }
+    if (!p.paced_have) {
+        p.paced_have = true;
+        p.paced_seq = p.last_seq;
+        p.paced_ns = p.last_seq_ns;
+        return measured;
+    }
+    const uint32_t vblanks = p.last_seq - p.paced_seq;
+    const int64_t span = p.last_seq_ns - p.paced_ns;
+    p.paced_seq = p.last_seq;
+    p.paced_ns = p.last_seq_ns;
+    if (vblanks == 0 || vblanks > 12 || span <= 0) return measured;
+    return static_cast<float>(static_cast<double>(span) * 1e-9);
 }
 
 extern "C" void tl_arkos_defer_present(int on) {

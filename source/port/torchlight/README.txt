@@ -32,10 +32,10 @@ UPDATING
   With Wi-Fi on, hold L1 while starting Ports > Torchlight: it checks GitHub for a newer version and installs
   it. Your pak.zip, music, saves (save/) and settings (config.txt) stay.
 
-CONTROLS (the game shows the RG353V's letters: B bottom, A right, Y left, X top)
-  Left stick / D-pad   move                         B   interact / pick up, accept
-  Y                    attack                       A   skill (back in menus)
-  X                    skill                        L2 / R2   skills
+CONTROLS (the game's letters are the RG353V's printed ones: A right, B bottom, X top, Y left)
+  Left stick / D-pad   move                         A   interact / pick up, accept
+  X                    attack                       B   skill (back in menus)
+  Y                    skill                        L2 / R2   skills
   L1 / R1              drink a health / mana potion
   Right stick          zoom the camera              R3  automap
   D-pad up / down      the pet's stance / send the pet to town
@@ -44,7 +44,8 @@ CONTROLS (the game shows the RG353V's letters: B bottom, A right, Y left, X top)
   L3                   show / hide the frame rate
   Select + Start       quit (hold half a second; the game saves on the way)
   Skills are put on the buttons in the Skills menu. The main menu's Help & Controls shows them too.
-  Names (a new character) are typed on an on-screen keyboard. The volume buttons show a volume bar.
+  Names (a new character) are typed on an on-screen keyboard (A types, X deletes, Y abc, Start done, B cancel).
+  Load Character: Y deletes the selected hero, then A confirms. The volume buttons show a volume bar.
 
 SETTINGS (config.txt; the defaults are in config.default.txt)
   render_scale=0.8   the 3D world at 80% of the screen, the HUD and text sharp at 640 x 480

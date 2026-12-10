@@ -20,7 +20,9 @@ XBOX_MD5="181a93f9a6ab208dde7f50d640fd6452"  # the Xbox 360 release's pak.zip (1
 PAK=""
 for n in pak.zip Pak.zip PAK.ZIP; do [ -f "$G/$n" ] && { PAK="$G/$n"; break; }; done
 STAMP=""
-[ -n "$PAK" ] && STAMP="$(stat -c '%s %Y' "$PAK")"
+# (the setup's version in the stamp: v1.0.2 drew the face buttons' letters right, so an earlier setup is redone)
+SETUP_VERSION=2
+[ -n "$PAK" ] && STAMP="$(stat -c '%s %Y' "$PAK") setup$SETUP_VERSION"
 [ -n "$STAMP" ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$STAMP" ] && exit 0
 
 printf "\033c\033[?25l"
@@ -112,9 +114,11 @@ RC=$?
 case $RC in
   0)
     # The originals kept (once), then the changed files put into pak.zip in their place.
-    [ -f "$S/original.zip" ] || cp "$WORK/original.zip" "$S/original.zip"
+    [ -f "$S/original.zip" ] || [ ! -f "$WORK/original.zip" ] || cp "$WORK/original.zip" "$S/original.zip"
     NAMES=$(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))))' "$WORK/entries.json")
-    ( cd "$WORK/new" && echo "$NAMES" | zip -q -X "$PAK" -@ ) || {
+    # (zip's own notes - a "unicode_mismatch" line for each of thousands of the Xbox archive's names - kept off
+    # the screen; its exit status still counts)
+    ( cd "$WORK/new" && echo "$NAMES" | zip -q -X "$PAK" -@ > /dev/null 2>&1 ) || {
       echo "  Couldn't change pak.zip (zip failed). It is as it was."; rm -rf "$WORK"; exit 1; }
     sync
     # Read back: the known Xbox 360 archive must now be exactly the RG353V's (patch_pak.py: 3 = already done).
@@ -183,7 +187,7 @@ if "./Torchlight.sh</path>" not in text and "</gameList>" in text:
 PY
 fi
 
-echo "$(stat -c '%s %Y' "$PAK")" > "$STAMP_FILE"
+echo "$(stat -c '%s %Y' "$PAK") setup$SETUP_VERSION" > "$STAMP_FILE"
 echo ""
 echo "  Setup done. Starting Torchlight..."
 if [ -n "$FROM_PACKAGE" ]; then

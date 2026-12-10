@@ -11,7 +11,7 @@ steady 30 fps.
 |---|---|
 | ![The main menu on the RG353V](docs/title.png) | ![Orden Mines, floor 1, on the RG353V](docs/level.png) |
 
-*Screenshots as the RG353V draws them (640 x 480): the main menu, and the Orden Mines with the RG353V's B button.*
+*Screenshots as the RG353V draws them (640 x 480): the main menu, and the Orden Mines with the RG353V's A button.*
 
 **This is a build of [Torchlight Rekindled](https://github.com/GreenSwampDweller/torchlight-rekindled)** by
 **GreenSwampDweller** and its contributors: an engine that reads your own copy of Torchlight and follows Runic's
@@ -22,11 +22,14 @@ well, on ArkOS on the RG353V's small ARM CPU and OpenGL ES GPU. All the credit f
 **No game files are or will be included.** You need your own copy of **Torchlight for the Xbox 360** (Xbox Live
 Arcade), from a dump of your console: drop it in, and the port takes the game's files out of it by itself.
 
-## What's new in v1.0.1 (2026-12-09)
-- **Fixed: the hero was invisible but for his weapon** after a level loaded (a step of the level warm-up; now off).
-- **Install straight from your Xbox 360 dump:** put Torchlight's folder (or its package file) from the dump into
-  `ports/torchlight/xbox360/`; the first start takes `pak.zip` and the music out of it, checking every block. No
-  PC tools needed.
+## What's new in v1.0.2 (2026-12-10)
+- **The right button letters** on every prompt (the game's A is the RG353V's A): v1.0.0-v1.0.1 drew them by the
+  Xbox pad's places. Existing installs are put right on the first start. **Y** deletes a hero on Load Character.
+- **The hero no longer turns invisible**, **fewer stutters** in fights and on loot and gold, **the pet no longer
+  shakes**, **no repeating flash** in town, **the intro story's text at once**, and **menu sounds** (scroll, open,
+  close) in every menu. Details in [CHANGELOG.md](CHANGELOG.md).
+
+v1.0.1 (2026-12-09): install straight from your Xbox 360 dump (`ports/torchlight/xbox360/`).
 
 v1.0.0 (2026-12-09): the first release, Torchlight Rekindled of 2026-12-04 (`fc706d6`) for ArkOS, with everything
 in [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindled), tested on the RG353V.
@@ -39,7 +42,7 @@ in [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindle
 | Frame rate on the RG353V | (no ArkOS build) | a vblank-locked **30 fps**: each frame shown for two refreshes |
 | Picture | full resolution | the 3D world at 80% with its own 4x MSAA, the HUD and text sharp at 640 x 480 |
 | Screen shape | 16:9 | the interface fitted to the 4:3 640 x 480 screen |
-| Button pictures | Xbox's (A B X Y, LB RB LT RT) | the RG353V's by place: **B** bottom, **A** right, **Y** left, **X** top, **L1 R1 L2 R2**; the RG353V drawn in How To Play |
+| Button pictures | Xbox's (A B X Y, LB RB LT RT) | the RG353V's: **A B X Y** in its colours (the same letters: PortMaster maps the pad by label), **L1 R1 L2 R2**; the RG353V drawn in How To Play |
 | Heavy fights | | a pile-up governor that trims particles, outlines and far animation only while a crowded fight drops frames |
 | New things appearing | shader compiles and loads mid-play | a saved shader cache; each level warmed up behind its loading screen |
 | Clocks | the system's | CPU held at 1800 MHz (below the heat throttling), GPU and memory at full clock while it runs, put back after |
@@ -59,7 +62,7 @@ Everything else is Torchlight Rekindled as it is.
   (RG353VS/M/P, RG503, RGB30) should work but are untested.
 
 ## Setup
-1. **Download** **Torchlight_RG353V_v1.0.1.zip** from
+1. **Download** **Torchlight_RG353V_v1.0.2.zip** from
    [Releases](https://github.com/retrogameworld/Torchlight-RG353V-Port/releases).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS
    `roms/ports`, or `roms2/ports` with two SD cards). You get:
@@ -85,8 +88,8 @@ Everything else is Torchlight Rekindled as it is.
   checked against the package's own SHA-1 hashes (afterwards the `xbox360` folder can be deleted: the game no
   longer needs it);
 - `pak.zip` is checked (the Xbox 360 release's is recognised; any other is tested as an archive);
-- **the RG353V's button letters** are drawn into the button icons, the texts that name Xbox buttons are changed
-  (LB -> L1 ...), and the RG353V is drawn into How To Play's controller picture. These are this port's own
+- **the RG353V's buttons** are drawn into the button icons (A B X Y in its colours, L1 R1 L2 R2), the texts that
+  name the Xbox shoulder buttons are changed (LB -> L1 ...), and the RG353V is drawn into How To Play's controller picture. These are this port's own
   drawings (`torchlight/setup/tiles/`), pasted into **your** copy; the five files it changes are kept as they were
   in `torchlight/setup/original.zip`;
 - the `music` folder is checked (the game also runs without it, without the level themes);
@@ -101,15 +104,15 @@ touches your `pak.zip`, `music/`, saves (`save/`) or settings (`config.txt`). Or
 over the old one. What changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Controls
-The game shows the RG353V's letters (B bottom, A right, Y left, X top). Main menu > **Help & Controls** shows them
-in the game.
+The game's letters are the RG353V's printed ones: **A** (right), **B** (bottom), **X** (top), **Y** (left). Main menu >
+**Help & Controls** shows them in the game.
 
 | Button | In the game | In menus |
 |---|---|---|
 | Left stick / D-pad | move | move |
-| **B** | interact / pick up | accept |
-| **Y** | attack | |
-| **A**, **X**, **L2**, **R2** | skills (put on the buttons in the Skills menu) | A: back |
+| **A** | interact / pick up | accept |
+| **X** | attack | |
+| **B**, **Y**, **L2**, **R2** | skills (put on the buttons in the Skills menu) | B: back |
 | **L1 / R1** | drink a health / mana potion | change tab |
 | Right stick | zoom the camera | |
 | **R3** | automap | |
@@ -119,7 +122,9 @@ in the game.
 | **L3** | show / hide the frame rate | |
 | **Select + Start** | **quit** (held half a second; the game saves on the way) | |
 
-Names (a new character) are typed on an on-screen keyboard: B types, Y deletes, X switches letters, Start is done, A cancels.
+Names (a new character) are typed on an on-screen keyboard: A types, X deletes, Y switches letters, Start is done, B cancels.
+
+On the Load Character screen **Y** deletes the selected hero (then **A** to confirm).
 
 ## Settings
 `ports/torchlight/config.txt` (made from `config.default.txt` on the first start; an update never replaces it):
@@ -156,8 +161,8 @@ Cortex-A55, a Mali-G52 that speaks OpenGL ES, 2 GB of memory and, on ArkOS, a 20
 - **No hitches:** shaders are compiled when first needed and cached to `shadercache.bin`; each level's materials,
   characters, effects and sounds are made ready behind its loading screen.
 - **4:3:** the console interface's layouts placed for 640 x 480.
-- **The RG353V's buttons:** the port's input reads SDL2's game controller by place, as the Xbox 360 game was made
-  for; the first start paints the RG353V's letters into your own copy's button icons.
+- **The RG353V's buttons:** the port reads SDL2's game controller as PortMaster maps it, by label (SDL's A is
+  the RG353V's A); the first start paints the RG353V's buttons into your own copy's button icons.
 
 ## Source code and licence
 The port's source is in [`source`](source): the new files laid out as in Rekindled's tree

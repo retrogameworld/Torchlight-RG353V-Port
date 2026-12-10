@@ -1,9 +1,10 @@
 // ArkOS (RG353V) input, added by the ArkOS port: the built-in pad through SDL2's game controller
 // API (the mapping from the launcher's SDL_GAMECONTROLLERCONFIG, PortMaster's database).
 //
-// The Xbox 360's buttons by place, as the game was made for them: the bottom face button
-// interacts and confirms, the left one attacks, the right one skips (and is a skill slot), the top
-// one is the fourth action. Start is the console's Start, Select its Back. Select and Start held
+// The Xbox 360's buttons by name, as PortMaster's mapping gives them (SDL's A is the RG353V's A, on the
+// right; B the bottom, X the top, Y the left - by label, not by place): A interacts and confirms,
+// X attacks, B skips (and is a skill slot), Y is the fourth action.
+// Start is the console's Start, Select its Back. Select and Start held
 // together for a moment ends the program, the handhelds' usual way out.
 #include "core/input.h"
 

@@ -1152,7 +1152,7 @@ index cc6f159..01c0e02 100644
      for (size_t i = 0; i < objects_.size(); ++i) index_.emplace(objects_[i].id, i);
  }
 diff --git a/src/core/script.h b/src/core/script.h
-index 6a8ed5b..962c3ac 100644
+index 6a8ed5b..3701459 100644
 --- a/src/core/script.h
 +++ b/src/core/script.h
 @@ -698,11 +698,42 @@ public:
@@ -1214,7 +1214,17 @@ index 6a8ed5b..962c3ac 100644
      /// An output raised by a node from outside the machine - a spawner's
      /// (`CUnitSpawner` vtable +0x30) - and whatever it is wired to.
      void raise_output(int64_t id, uint32_t output, QuestState& quests,
-@@ -2322,7 +2362,29 @@ private:
+@@ -2113,6 +2153,9 @@ private:
+         /// about. The port's monsters hold no effect manager, so only this is kept.
+         float flee_effect_left = 0.0f;
+         float since_replan = 10.0f;  ///< +0x27c, 10 from the constructor
++#if defined(TL_PLATFORM_ARKOS)
++        float wqk_stall = 0.0f;  ///< PORT (ArkOS, wqk): time on a route making under a fifth of its move
++#endif
+         float fidget_timer = 0.0f;   ///< +0x280
+         float fidget_wait = 0.0f;    ///< +0x284
+         /// The fidget animation's time left: the port's clock for
+@@ -2322,7 +2365,29 @@ private:
      ///
      static bool of_alignment(int32_t wanted, int32_t side, bool targetable);
      /// The near list (`CLevel +0x54`) in the order the level keeps it.
@@ -1244,7 +1254,7 @@ index 6a8ed5b..962c3ac 100644
      /// `CCharacter::getEffectValue(type, 7)` on a level unit.
      float character_effect(const Character& c, int type) const;
      /// `CBaseUnit::addAffix(L"MONSTER_HUNT", 1, -1.0f, unit)` on a character's own
-@@ -2611,6 +2673,50 @@ private:
+@@ -2611,6 +2676,50 @@ private:
      /// machine with none answers the per-frame lists without a walk.
      size_t unit_trigger_objects_ = 0;
      void add_built(Object&& o, const tl::formats::CmpNode& node);
@@ -1296,10 +1306,10 @@ index 6a8ed5b..962c3ac 100644
      std::unordered_map<int64_t, size_t> index_;
  
 diff --git a/src/core/script_characters.cpp b/src/core/script_characters.cpp
-index 056068a..a25b8e5 100644
+index 056068a..d7d8c38 100644
 --- a/src/core/script_characters.cpp
 +++ b/src/core/script_characters.cpp
-@@ -3,7 +3,11 @@
+@@ -3,10 +3,15 @@
  #include "core/script.h"
  
  #include "core/section_profile.h"
@@ -1311,7 +1321,11 @@ index 056068a..a25b8e5 100644
  #include <cctype>
  #include <cmath>
  #include <cstdio>
-@@ -41,7 +45,11 @@ void LevelScript::emit_character(const Object& o, Character& c, std::vector<Scri
++#include <cstdlib>
+ #include <string>
+ 
+ namespace tl::core {
+@@ -41,7 +46,11 @@ void LevelScript::emit_character(const Object& o, Character& c, std::vector<Scri
          e.facing = c.facing;
          e.turned = turned;
          e.running = c.run;
@@ -1323,10 +1337,18 @@ index 056068a..a25b8e5 100644
      }
      // The gait: `updatePathing`'s choice of speed while a route runs, idle when
      // it does not; a swing, a cast or a scripted animation owns the model, and a
-@@ -95,7 +103,11 @@ void LevelScript::emit_character(const Object& o, Character& c, std::vector<Scri
+@@ -95,7 +104,19 @@ void LevelScript::emit_character(const Object& o, Character& c, std::vector<Scri
      e.loops = true;
      e.text = gait;
      e.rate = rate;
++#if defined(TL_PLATFORM_ARKOS)
++    // PORT (ArkOS, wqi): cross-faded as the engine's other blends (0.2 s), not snapped.
++    static const bool gait_snap = [] {
++        const char* v = std::getenv("TL_GAIT_BLEND_OFF");
++        return v != nullptr && *v != '\0' && !(v[0] == '0' && v[1] == '\0');
++    }();
++    if (!gait_snap) e.blend = 0.2f;
++#endif
 +#if defined(TL_PLATFORM_ARKOS)
 +    wpc_r4_emit(out, e);
 +#else
@@ -1335,7 +1357,7 @@ index 056068a..a25b8e5 100644
  }
  
  // `CLevel::updateCharacters`: each character, followed
-@@ -108,8 +120,63 @@ void LevelScript::update_characters(float delta, QuestState& quests,
+@@ -108,8 +129,63 @@ void LevelScript::update_characters(float delta, QuestState& quests,
      if (level_machines().front() == this) {
          character_updated_in_level(updated_player(), delta, quests, out);
      }
@@ -1399,11 +1421,53 @@ index 056068a..a25b8e5 100644
          Object& o = objects_[i];
          if (o.type != type::kMonster) continue;
          Character* c = character(o.id);
+diff --git a/src/core/script_movement.cpp b/src/core/script_movement.cpp
+index 39b5ad4..9aa9c54 100644
+--- a/src/core/script_movement.cpp
++++ b/src/core/script_movement.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <vector>
+ 
+ namespace tl::core {
+@@ -132,7 +133,29 @@ void LevelScript::update_pathing(Character& c, const UnitStats& stats, float del
+         stop_pathing(c);
+         return;
+     }
++#if defined(TL_PLATFORM_ARKOS)
++    // PORT (ArkOS, wqk): at least this frame's move ahead, or a 30 fps step overshoots the route
++    // and the unit zig-zags across it (see scripts/mods/wqk_path_lookahead.py).
++    static const bool wqk_off = [] {
++        const char* v = std::getenv("TL_PATH_AHEAD_OFF");
++        return v != nullptr && *v != '\0' && !(v[0] == '0' && v[1] == '\0');
++    }();
++    float wqk_reach = 0.1f;
++    if (!wqk_off) {
++        float s = character_speed(c, stats.movement.walking_speed);
++        if (c.run && !(stats.movement.running_speed <= stats.movement.walking_speed)) {
++            s = character_speed(c, stats.movement.running_speed);
++        }
++        const float f = speed_multiplier(c, stats);
++        s = s * f;
++        if (c.ai_flags.has(AIFlag::Berserk)) s = s * (f * 1.5f);
++        const float step = s * c.motion.velocity_scale * delta;
++        if (step > wqk_reach && step < 10.0f) wqk_reach = step;
++    }
++    const float ahead = std::min(along + wqk_reach, c.route.length());
++#else
+     const float ahead = std::min(along + 0.1f, c.route.length());
++#endif
+     c.next = c.route.position_at_distance(ahead);
+     const float far_along = std::min(along + 0.3f, c.route.length());
+     const Vec3 far_point = c.route.spline_position_at_distance(far_along);
 diff --git a/src/core/script_units.cpp b/src/core/script_units.cpp
-index 720e9fd..ba566e5 100644
+index 720e9fd..7d38f41 100644
 --- a/src/core/script_units.cpp
 +++ b/src/core/script_units.cpp
-@@ -15,6 +15,9 @@
+@@ -15,11 +15,15 @@
  #include "core/log.h"
  #include "core/randomizer.h"
  #include "core/section_profile.h"
@@ -1413,7 +1477,13 @@ index 720e9fd..ba566e5 100644
  
  #include <algorithm>
  #include <cctype>
-@@ -455,6 +458,9 @@ LevelScript::Character& LevelScript::make_character(const Object& o, const Vec3&
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ 
+ #include <limits>
+ 
+@@ -455,6 +459,9 @@ LevelScript::Character& LevelScript::make_character(const Object& o, const Vec3&
      if (characters_.count(o.id) == 0) {
          character_order_.push_back(o.id);
          character_stamps_[o.id] = next_level_stamp();
@@ -1423,7 +1493,7 @@ index 720e9fd..ba566e5 100644
      }
      Character& character = characters_[o.id] = std::move(fresh);
      // `CBaseUnit::unitInit`: `reapplyEffects(false)` as the
-@@ -473,6 +479,9 @@ void LevelScript::forget_character(int64_t id) {
+@@ -473,6 +480,9 @@ void LevelScript::forget_character(int64_t id) {
      character_stamps_.erase(id);
      character_order_.erase(std::remove(character_order_.begin(), character_order_.end(), id),
                             character_order_.end());
@@ -1433,7 +1503,7 @@ index 720e9fd..ba566e5 100644
  }
  
  // PORT: the level machine's own bookkeeping: an accessor of its unit records.
-@@ -677,6 +686,10 @@ EffectManager* LevelScript::ensure_unit_effects(int64_t id, const EffectManager:
+@@ -677,6 +687,10 @@ EffectManager* LevelScript::ensure_unit_effects(int64_t id, const EffectManager:
  // PORT: the level machine's own bookkeeping: an accessor of its unit records.
  std::vector<int64_t> LevelScript::units_with_effects() const {
      std::vector<int64_t> out;
@@ -1444,7 +1514,7 @@ index 720e9fd..ba566e5 100644
      for (int64_t id : character_order_) {
          const Character* c = character(id);
          if (c != nullptr && c->effects) out.push_back(id);
-@@ -972,6 +985,23 @@ std::vector<LevelScript::UnitTriggerView> LevelScript::idle_mimics() const {
+@@ -972,6 +986,23 @@ std::vector<LevelScript::UnitTriggerView> LevelScript::idle_mimics() const {
      // `CLevel::findItemsOnscreen`: alive, `ISA 0xa7`, `MIMICIDLE`,
      // visible (`+0x81`) and enabled (vtable +0x48).
      std::vector<UnitTriggerView> out;
@@ -1468,7 +1538,7 @@ index 720e9fd..ba566e5 100644
      for (int64_t id : character_order_) {
          const Object* o = find(id);
          const Character* c = character(id);
-@@ -1595,7 +1625,71 @@ bool LevelScript::of_alignment(int32_t wanted, int32_t side, bool targetable) {
+@@ -1595,7 +1626,71 @@ bool LevelScript::of_alignment(int32_t wanted, int32_t side, bool targetable) {
  
  // `CLevel::+0x54`, the near list, newest first (`CLList::add`) across the
  // level's machines; the player after those made before it joined (the first machine's join).
@@ -1540,7 +1610,7 @@ index 720e9fd..ba566e5 100644
      std::vector<std::pair<uint64_t, UnitRef>> all;
      uint64_t player_stamp = std::numeric_limits<uint64_t>::max();
      bool first = true;
-@@ -3561,7 +3655,11 @@ void LevelScript::display_unit_damage(const Object& o, Character& c, float delta
+@@ -3561,7 +3656,11 @@ void LevelScript::display_unit_damage(const Object& o, Character& c, float delta
      e.unit = o.unit;
      e.amount = static_cast<float>(amount);
      e.on = c.master_player || alignment_of(o) == UnitStats::Alignment::Friendly;
@@ -1552,6 +1622,41 @@ index 720e9fd..ba566e5 100644
  }
  
  // `CSoundBank::playSample(int, Ogre::SceneNode*, float, float, bool)`
+@@ -5480,7 +5579,34 @@ void LevelScript::character_update(Object& o, Character& c, float delta, QuestSt
+     if (collision_ != nullptr && !collision_->empty()) {
+         c.motion.pathing = c.pathing;
+         const Vec3 was = c.motion.position;
++#if defined(TL_PLATFORM_ARKOS)
++        const float wqk_want = std::sqrt(c.motion.velocity.x * c.motion.velocity.x +
++                                         c.motion.velocity.z * c.motion.velocity.z) *
++                               c.motion.velocity_scale * delta;
++#endif
+         timed(Section::Motion, [&] { update_motion(delta, *collision_, c.motion, passability_); });
++#if defined(TL_PLATFORM_ARKOS)
++        // PORT (ArkOS, wqk stall guard): see scripts/mods/wqk_path_lookahead.py.
++        static const bool wqk_stall_off = [] {
++            const char* v = std::getenv("TL_PATH_STALL_OFF");
++            return v != nullptr && *v != '\0' && !(v[0] == '0' && v[1] == '\0');
++        }();
++        if (!wqk_stall_off && c.pathing && !c.motion.against_wall && wqk_want > 0.02f) {
++            const float mx = c.motion.position.x - was.x;
++            const float mz = c.motion.position.z - was.z;
++            if (std::sqrt(mx * mx + mz * mz) < 0.2f * wqk_want) {
++                c.wqk_stall += delta;
++            } else {
++                c.wqk_stall = 0.0f;
++            }
++            if (0.5f <= c.wqk_stall) {
++                c.wqk_stall = 0.0f;
++                stop_pathing(c);
++            }
++        } else {
++            c.wqk_stall = 0.0f;
++        }
++#endif
+         // `updateMotion`: a move ended against a wall on a route. Far from the
+         // destination, after a re-plan interval (1), the contact point goes on the object grid
+         // (radius + 0.4) while `setDestination` routes again; near it, the route is dropped.
 diff --git a/src/core/units.cpp b/src/core/units.cpp
 index 5ff702f..9420d44 100644
 --- a/src/core/units.cpp
@@ -1665,10 +1770,21 @@ index fa78482..683b51f 100644
  
  }  // namespace tl::core
 diff --git a/src/core/world.h b/src/core/world.h
-index b857c0b..b85e9c4 100644
+index b857c0b..bb377ad 100644
 --- a/src/core/world.h
 +++ b/src/core/world.h
-@@ -377,6 +377,12 @@ public:
+@@ -98,6 +98,10 @@ public:
+     void drive_waypoint_menu(const tl::core::InputState& in, bool confirm_edge, bool skip_edge);
+     /// `CGameUI`'s Help toggle.
+     void toggle_help();
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqm: the menus' open / close / scroll sounds (TL_WQM_OFF=1: off).
++    static bool tl_wqm_on();
++#endif
+     /// The pad on Help and its `vfunc_9`.
+     void drive_howto_menu(const tl::core::InputState& in, float dt, bool start_edge,
+                           bool back_edge);
+@@ -377,6 +381,12 @@ public:
      /// `CResourceManager::createNewItem`).
      bool is_breakable_unit(const std::string& unit);
      bool non_selectable_prop(const std::string& unit);
@@ -1681,7 +1797,7 @@ index b857c0b..b85e9c4 100644
      /// `CTriggerUnit::update`'s collision rule on one: in while active, out of
      /// range out (only while `COLLIDEABLE`, i.e. not made `Not Collidable`).
      void trigger_range_collision(int64_t key, bool active);
-@@ -817,7 +823,11 @@ public:
+@@ -817,7 +827,11 @@ public:
      /// The same with a placed master (a monster's `MAKEPET` summon).
      void add_monster_pet(tl::core::LevelScript& machine, int64_t node,
                           tl::core::LevelScript& master_machine, int64_t master_node);
@@ -1693,7 +1809,7 @@ index b857c0b..b85e9c4 100644
      /// The level being built's dungeon and depth, and whether it is remembered (`CLevel+600`).
      void set_level_identity(const std::string& dungeon, int32_t depth, bool is_town,
                              bool dont_store, bool allows_portals);
-@@ -889,6 +899,12 @@ public:
+@@ -889,6 +903,12 @@ public:
      /// true when a `SUMMON DURATION` ran out.
      bool unit_update_effects(tl::core::LevelScript* machine, int64_t node, float dt,
                               std::vector<tl::core::ScriptEvent>& events);
@@ -1706,7 +1822,7 @@ index b857c0b..b85e9c4 100644
      ProcTarget proc_target_breakable(int index);
      /// `CCharacter::executeProcs(type, target)`, placed unit.
      void unit_execute_procs(tl::core::LevelScript& machine, int64_t node, int type,
-@@ -1041,6 +1057,29 @@ public:
+@@ -1041,6 +1061,29 @@ public:
      /// destroyed; every list due asked in one walk of the systems.
      void dispose_transient_particles(float delta);
      void step_missiles(float delta);
@@ -2711,6 +2827,50 @@ index fde398d..ad779af 100644
      dispose_transient_particles(delta);
      flush_item_interacts();
      if (missiles.empty() || !(delta > 0.0f)) return;
+diff --git a/src/core/world_options.cpp b/src/core/world_options.cpp
+index 1cdb945..9d114e5 100644
+--- a/src/core/world_options.cpp
++++ b/src/core/world_options.cpp
+@@ -7,6 +7,9 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
++#if defined(TL_PLATFORM_ARKOS)
++#include <cstdlib>
++#endif
+ 
+ namespace tl::core {
+ 
+@@ -16,8 +19,18 @@ namespace tl::core {
+ void World::toggle_help() {
+     if (pause_menu.open) close_pause_menu();
+     set_help_open(!howto_menu.open);
++#if defined(TL_PLATFORM_ARKOS)
++    if (tl_wqm_on()) play_ui(howto_menu.open ? tl::core::InterfaceSound::MenuOpen : tl::core::InterfaceSound::MenuClose);
++#endif
+ }
+ 
++#if defined(TL_PLATFORM_ARKOS)
++bool World::tl_wqm_on() {
++    static const bool on = std::getenv("TL_WQM_OFF") == nullptr;
++    return on;
++}
++#endif
++
+ void World::drive_howto_menu(const tl::core::InputState& in, float dt, bool start_edge,
+                              bool back_edge) {
+     howto_menu.update(dt, in.stick_y);
+@@ -34,6 +47,10 @@ void World::drive_howto_menu(const tl::core::InputState& in, float dt, bool star
+     if (start_edge) code = tl::core::kMenuPadStart;
+     if (back_edge) code = tl::core::kMenuPadBack;
+     if (code == 0) return;
++#if defined(TL_PLATFORM_ARKOS)
++    if (tl_wqm_on() && (code == tl::core::kMenuPadStickUp || code == tl::core::kMenuPadStickDown))
++        play_ui(tl::core::InterfaceSound::Navigate);
++#endif
+     if (howto_menu.press(code).toggle) toggle_help();
+ }
+ 
 diff --git a/src/core/world_procs.cpp b/src/core/world_procs.cpp
 index ceba1ae..0d9b1bf 100644
 --- a/src/core/world_procs.cpp
@@ -6717,7 +6877,7 @@ index 0000000..ef8f635
 +}  // namespace osk_font
 diff --git a/src/platform/arkos/overlay.cpp b/src/platform/arkos/overlay.cpp
 new file mode 100755
-index 0000000..cdb768b
+index 0000000..746e3f7
 --- /dev/null
 +++ b/src/platform/arkos/overlay.cpp
 @@ -0,0 +1,481 @@
@@ -7036,7 +7196,7 @@ index 0000000..cdb768b
 +        }
 +    }
 +    // What the buttons do, with the RG353V's letters.
-+    const std::string hint = "B type   Y delete   X abc   START done   A cancel";
++    const std::string hint = "A type   X delete   Y abc   START done   B cancel";
 +    const float hs = 0.52f * s;
 +    text(hint, px + (pw - text_width(hint, hs)) / 2, py + ph - 20 * s, hs, 230, 165, 65);
 +}
@@ -7233,10 +7393,10 @@ index 0000000..d28553c
 +}  // namespace arkos
 diff --git a/src/platform/arkos/platform_frame.cpp b/src/platform/arkos/platform_frame.cpp
 new file mode 100755
-index 0000000..f42f6fb
+index 0000000..122962a
 --- /dev/null
 +++ b/src/platform/arkos/platform_frame.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,677 @@
 +// ArkOS (RG353V) frame glue, added by the ArkOS port: SDL2's KMSDRM screen and GLES context,
 +// which OGRE adopts (its ArkOS EGL backend), the window's events, and the device's clocks.
 +//
@@ -7321,6 +7481,11 @@ index 0000000..f42f6fb
 +    uint32_t pipe_bits = 0;
 +    bool have_seq = false;
 +    uint32_t last_seq = 0;  // the vblank count read right after the last swap
++    int64_t last_seq_ns = 0;  // that vblank's kernel time stamp
++    // tl_arkos_paced_delta(): the present it last measured from.
++    bool paced_have = false;
++    uint32_t paced_seq = 0;
++    int64_t paced_ns = 0;
 +    // The lock.
 +    int lock = 0;      // config.txt frame_lock
 +    int interval = 1;  // vblanks a present
@@ -7357,7 +7522,8 @@ index 0000000..f42f6fb
 +// DRM_IOCTL_WAIT_VBLANK on the active CRTC: `type` _DRM_VBLANK_RELATIVE (0 = the count now, no wait)
 +// or _DRM_VBLANK_ABSOLUTE (until that count; at once if it has passed). No event is asked for, so SDL's
 +// page-flip events on the same descriptor are untouched.
-+bool wait_vblank(uint32_t type, uint32_t sequence, uint32_t* reached) {
++// `stamp_ns` (optional): the time of that vblank, as the kernel stamped it.
++bool wait_vblank(uint32_t type, uint32_t sequence, uint32_t* reached, int64_t* stamp_ns = nullptr) {
 +    Pacing& p = g_pacing;
 +    if (p.drm_fd < 0) return false;
 +    drm_wait_vblank vbl;
@@ -7370,6 +7536,10 @@ index 0000000..f42f6fb
 +    } while (result != 0 && (errno == EINTR || errno == EAGAIN));
 +    if (result != 0) return false;
 +    if (reached != nullptr) *reached = vbl.reply.sequence;
++    if (stamp_ns != nullptr) {
++        *stamp_ns = static_cast<int64_t>(vbl.reply.tval_sec) * 1000000000LL +
++                    static_cast<int64_t>(vbl.reply.tval_usec) * 1000LL;
++    }
 +    return true;
 +}
 +
@@ -7597,7 +7767,9 @@ index 0000000..f42f6fb
 +
 +    if (!p.vblank_tried) open_vblank();
 +    uint32_t seq = 0;
-+    if (p.drm_fd >= 0 && wait_vblank(_DRM_VBLANK_RELATIVE, 0, &seq)) {
++    int64_t seq_ns = 0;
++    if (p.drm_fd >= 0 && wait_vblank(_DRM_VBLANK_RELATIVE, 0, &seq, &seq_ns)) {
++        p.last_seq_ns = seq_ns;
 +        if (p.have_seq) {
 +            const uint32_t d = seq - p.last_seq;
 +            s.vblank_sum += d;
@@ -7728,6 +7900,40 @@ index 0000000..f42f6fb
 +extern "C" void tl_arkos_hold_level_start() {
 +    if (std::getenv("TL_HOLD_OFF") != nullptr) return;
 +    g_hold_state = 1;
++}
++
++// renderer_world.cpp's main loop (scripts/mods/wqe_paced_delta.py): the frame's time for the game.
++// Under the frame lock every frame is shown on a vblank, `interval` vblanks after the one before, but
++// the loop reads its clock before the deferred present's vblank wait (mid-frame), so the measured time
++// swings with whatever the frame did before that wait (25-41 ms around 33.3 at frame_lock=30). Moved
++// by that time, every unit's step on screen swings with it while the frames come evenly: a walking pet
++// shakes. Here, under the lock: the time between the vblanks of the last two presents (kernel stamps),
++// which is how far apart the last two frames were shown (2 vblanks = 33.3 ms in steady play, 3 after a
++// late frame). The measured time where there is no such pair: no lock, no vblank counter, no present
++// since the last call (frames held behind the loading screen) or a gap over 12 vblanks (a load).
++// TL_PACED_DELTA_OFF=1: the measured time always (A/B).
++extern "C" float tl_arkos_paced_delta(float measured) {
++    static const bool off = [] {
++        const char* v = std::getenv("TL_PACED_DELTA_OFF");
++        return v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
++    }();
++    Pacing& p = g_pacing;
++    if (off || p.mode == LockMode::Off || !p.have_seq) {
++        p.paced_have = false;
++        return measured;
++    }
++    if (!p.paced_have) {
++        p.paced_have = true;
++        p.paced_seq = p.last_seq;
++        p.paced_ns = p.last_seq_ns;
++        return measured;
++    }
++    const uint32_t vblanks = p.last_seq - p.paced_seq;
++    const int64_t span = p.last_seq_ns - p.paced_ns;
++    p.paced_seq = p.last_seq;
++    p.paced_ns = p.last_seq_ns;
++    if (vblanks == 0 || vblanks > 12 || span <= 0) return measured;
++    return static_cast<float>(static_cast<double>(span) * 1e-9);
 +}
 +
 +extern "C" void tl_arkos_defer_present(int on) {
@@ -7870,16 +8076,17 @@ index 0000000..f42f6fb
 +}  // namespace tl::core
 diff --git a/src/platform/arkos/platform_input.cpp b/src/platform/arkos/platform_input.cpp
 new file mode 100755
-index 0000000..b40da5c
+index 0000000..eb6822a
 --- /dev/null
 +++ b/src/platform/arkos/platform_input.cpp
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,171 @@
 +// ArkOS (RG353V) input, added by the ArkOS port: the built-in pad through SDL2's game controller
 +// API (the mapping from the launcher's SDL_GAMECONTROLLERCONFIG, PortMaster's database).
 +//
-+// The Xbox 360's buttons by place, as the game was made for them: the bottom face button
-+// interacts and confirms, the left one attacks, the right one skips (and is a skill slot), the top
-+// one is the fourth action. Start is the console's Start, Select its Back. Select and Start held
++// The Xbox 360's buttons by name, as PortMaster's mapping gives them (SDL's A is the RG353V's A, on the
++// right; B the bottom, X the top, Y the left - by label, not by place): A interacts and confirms,
++// X attacks, B skips (and is a skill slot), Y is the fourth action.
++// Start is the console's Start, Select its Back. Select and Start held
 +// together for a moment ends the program, the handhelds' usual way out.
 +#include "core/input.h"
 +
@@ -8235,6 +8442,52 @@ index 0000000..b78348e
 +    std::fclose(f);
 +    std::fprintf(stderr, "profile: %d samples written to %s\n", n, g_path);
 +}
+diff --git a/src/render/cinematic_menu.cpp b/src/render/cinematic_menu.cpp
+index fec200f..b5a73d8 100644
+--- a/src/render/cinematic_menu.cpp
++++ b/src/render/cinematic_menu.cpp
+@@ -23,6 +23,9 @@
+ #include <OgreTextureManager.h>
+ 
+ #include <algorithm>
++#if defined(TL_PLATFORM_ARKOS)
++#include <cstdlib>
++#endif
+ #include <array>
+ #include <cmath>
+ 
+@@ -259,6 +262,12 @@ void CinematicMenu::layout() {
+     const float box_x = across * 0.5f - box_w * 0.5f;
+     const float box_top_y = 464.0f * scale;
+     window_height_px_ = box_h;
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqj: the text in its resting place from the first frame (the user asked for it at once).
++    if (std::getenv("TL_WQJ_OFF") == nullptr && crawl_.elapsed == 0.0f && crawl_.duration > 0.0f) {
++        crawl_.elapsed = crawl_.duration;
++    }
++#endif
+ 
+     // Its `Enabled` imagery draws `StaticShared`'s `frame` behind the text: corners at their
+     // own size, edges and middle stretched between them.
+@@ -328,6 +337,18 @@ void CinematicMenu::layout() {
+     button_label_->setCaption("Continue");
+     button_label_->setPosition(btn_center_x, btn_center_y);
+     btn_container->addChild(button_label_);
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqj: the pad's A (what continues) left of the caption: widgets1's `a_button`.
++    if (std::getenv("TL_WQJ_OFF") == nullptr) {
++        const float label_px = label_h_rel * down;
++        const float glyph = label_px * 1.35f;
++        const float text_w = label_px * 4.2f;  // ("Continue" in the menu font, about 4.2 heights wide)
++        const float gx = btn_center_x * across - text_w * 0.5f - glyph - 3.0f * scale;
++        const float gy = btn_center_y * down + (label_px - glyph) * 0.5f;
++        add_panel(button_overlay_, frame_set_, frame_material_, frame_texture_, "a_button", gx, gy,
++                  glyph, glyph);
++    }
++#endif
+ 
+     // 5. The crawling text: `DialogTextFrame` clips `DialogText`, a window of the frame's size
+     // that `updateTextDisplay` slides up into it.
 diff --git a/src/render/depth_buffer.cpp b/src/render/depth_buffer.cpp
 index c5539e8..0e27ee3 100644
 --- a/src/render/depth_buffer.cpp
@@ -9004,7 +9257,7 @@ index 2693977..7157cf6 100644
      // Read and reset: the worst figures are per window.
      ogre_gles2_shader_stats_t& s = ogre_gles2_shader_stats;
 diff --git a/src/render/gpu_skinning.cpp b/src/render/gpu_skinning.cpp
-index 30259c5..0ffdac0 100644
+index 30259c5..1ff46fd 100644
 --- a/src/render/gpu_skinning.cpp
 +++ b/src/render/gpu_skinning.cpp
 @@ -4,6 +4,13 @@
@@ -9237,10 +9490,27 @@ index 30259c5..0ffdac0 100644
  
  void GpuSkinning::step(Ogre::SceneManager* scene) {
      if (!available_ || scene == nullptr) return;
-@@ -405,6 +579,24 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
+@@ -405,6 +579,41 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
          ++round_;
      }
      const ShaderScheme scheme;
++#if defined(TL_PLATFORM_ARKOS)
++    static const bool tl_wqc_diag = std::getenv("TL_WQC_DIAG") != nullptr;
++    static unsigned tl_wqc_diag_steps = 0;
++    if (tl_wqc_diag && tl_wqc_diag_steps++ % 90 == 0) {
++        for (Ogre::Entity* entity : skinned_entities().of(scene)) {
++            const std::string& mesh = entity->getMesh()->getName();
++            if (mesh.find("player") == std::string::npos) continue;
++            std::string subs;
++            for (Ogre::SubEntity* sub : entity->getSubEntities()) {
++                subs += " [" + sub->getMaterial()->getName() +
++                        (skins(sub->getMaterial()->getBestTechnique(0, sub)) ? " skins]" : " plain]");
++            }
++            TL_LOG_INFO("wqc diag: step %u '%s' gpu %d%s", tl_wqc_diag_steps - 1, mesh.c_str(),
++                        entity->isHardwareAnimationEnabled() ? 1 : 0, subs.c_str());
++        }
++    }
++#endif
 +#if defined(TL_PLATFORM_ARKOS)
 +    // PORT (ArkOS speed, wpd r3skin): nothing the walk reads has moved since a full walk that
 +    // changed nothing: the same verdicts, so skinned_/on_gpu_ stand. TL_WPD_CHECK walks anyway
@@ -9262,7 +9532,7 @@ index 30259c5..0ffdac0 100644
      size_t on_gpu = 0;
      size_t skinned = 0;
      size_t handed = 0;
-@@ -423,25 +615,46 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
+@@ -423,25 +632,46 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
              }
              // And for its own weight and bone counts: the wardrobe puts the body's
              // skin material back on a submesh that was wearing a weight_variant().
@@ -9309,7 +9579,7 @@ index 30259c5..0ffdac0 100644
                  std::string why = "every material skins, yet OGRE did not take it";
                  for (Ogre::SubEntity* sub : entity->getSubEntities()) {
                      if (!skins(sub->getMaterial()->getBestTechnique(0, sub))) {
-@@ -450,18 +663,72 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
+@@ -450,18 +680,72 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
                      }
                  }
                  note(entity, "was handed over but OGRE still skins it on the CPU: " + why);
@@ -9382,7 +9652,7 @@ index 30259c5..0ffdac0 100644
      skinned_ = skinned;
      on_gpu_ = on_gpu;
      if (handed > 0) {
-@@ -471,8 +738,12 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
+@@ -471,8 +755,12 @@ void GpuSkinning::step(Ogre::SceneManager* scene) {
  }
  
  bool GpuSkinning::refit(Ogre::Entity* entity) {
@@ -9754,6 +10024,33 @@ index 6707fcc..1fa7ad6 100644
          const float top = piece.position.y.resolve(down, scale_);
  
          piece.panel->setPosition(left / across, top / down);
+diff --git a/src/render/menu.h b/src/render/menu.h
+index 70a002e..db99aa3 100644
+--- a/src/render/menu.h
++++ b/src/render/menu.h
+@@ -193,6 +193,12 @@ public:
+     /// Whether the chosen class changed since the last call, so the caller can
+     /// swap the model standing on the backdrop.
+     bool take_selection_changed();
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wql: where the focus stands (column, row, class, pet), for the navigate sound.
++    int tl_focus_key() const {
++        return focus_.column * 1000 + focus_.row * 10 + selected_ * 100000 + (pet_ == "Cat" ? 1 : 0);
++    }
++#endif
+ 
+     /// The same for the pet, which is a second model on the same backdrop.
+     bool take_pet_changed();
+@@ -479,6 +485,9 @@ public:
+         selected_ = index;
+         apply_button_look();
+     }
++#if defined(TL_PLATFORM_ARKOS)
++    int tl_highlight() const { return selected_; }  // (the main menu's navigate sound, renderer_session)
++#endif
+     int focused_row() const {
+         if (selected_ < 0 || selected_ >= static_cast<int>(buttons_.size())) return -1;
+         const Button& button = buttons_[static_cast<size_t>(selected_)];
 diff --git a/src/render/particle_universe.cpp b/src/render/particle_universe.cpp
 index eea5059..dde25a6 100644
 --- a/src/render/particle_universe.cpp
@@ -10647,7 +10944,7 @@ index 744918a..7cd0e2e 100644
  
  }  // namespace tl::render
 diff --git a/src/render/renderer.cpp b/src/render/renderer.cpp
-index 6091c79..d64027e 100644
+index 6091c79..60b45b7 100644
 --- a/src/render/renderer.cpp
 +++ b/src/render/renderer.cpp
 @@ -5,6 +5,20 @@
@@ -10671,7 +10968,41 @@ index 6091c79..d64027e 100644
  
  #include <cstdio>
  #include <cstdlib>
-@@ -1977,10 +1991,99 @@ void Renderer::Impl::load_shader_cache() {
+@@ -667,10 +681,33 @@ std::vector<std::string> underscore_words(const std::string& name) {
+     return words;
+ }
+ 
++#if defined(TL_PLATFORM_ARKOS)
++std::string tl_wardrobe_texture_scan(const std::string& dir, const std::string& slot,
++                                     const std::string& set_word);
++#endif
+ std::string wardrobe_texture_for(const std::string& mesh_name, const std::string& dir,
+                                  const std::string& slot, const std::string& set_word) {
+     (void)mesh_name;
+     if (set_word.empty() || dir.empty() || slot.empty()) return {};
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqf: the answer depends only on the archive and these three words: kept.
++    static const bool tl_wqf_wardrobe = std::getenv("TL_WQF_OFF") == nullptr;
++    static std::unordered_map<std::string, std::string> tl_wardrobe_found;
++    const std::string tl_key = lowered(dir) + '|' + slot + '|' + set_word;
++    if (tl_wqf_wardrobe) {
++        const auto kept = tl_wardrobe_found.find(tl_key);
++        if (kept != tl_wardrobe_found.end()) return kept->second;
++        std::string found = tl_wardrobe_texture_scan(dir, slot, set_word);
++        tl_wardrobe_found.emplace(tl_key, found);
++        return found;
++    }
++    return tl_wardrobe_texture_scan(dir, slot, set_word);
++}
++
++// TL wqf: the original body of wardrobe_texture_for, called once per question.
++std::string tl_wardrobe_texture_scan(const std::string& dir, const std::string& slot,
++                                     const std::string& set_word) {
++#endif
+ 
+     // The slot as a whole trailing word, with the other number allowed:
+     // `shoulders` is stored as `..._Shoulder`.
+@@ -1977,10 +2014,99 @@ void Renderer::Impl::load_shader_cache() {
  /// writes nothing. Through a second file, so a write that stops half way
  /// leaves no cache rather than half of one.
  // PORT: OGRE's shader cache written to the card.
@@ -10771,7 +11102,7 @@ index 6091c79..d64027e 100644
  
      const std::string partial = shader_cache_file + ".part";
      {
-@@ -2096,7 +2199,11 @@ Ogre::NameValuePairList window_params(const RendererConfig& config) {
+@@ -2096,7 +2222,11 @@ Ogre::NameValuePairList window_params(const RendererConfig& config) {
          params["hidden"] = "true";
      }
      tl::core::platform_window_params(params);
@@ -10784,7 +11115,7 @@ index 6091c79..d64027e 100644
      // OGRE's WGL and GLX windows swap unsynchronised unless asked; the devices keep their
      // own swap interval.
      params["vsync"] = config.vsync && !config.headless ? "true" : "false";
-@@ -2169,7 +2276,7 @@ bool Renderer::init(const RendererConfig& requested) {
+@@ -2169,7 +2299,7 @@ bool Renderer::init(const RendererConfig& requested) {
          m.root->installPlugin(m.gles2_plugin.get());
      }
      const char* const kPreferredRenderSystem = gl3plus ? "OpenGL 3+" : "OpenGL ES 2";
@@ -10793,7 +11124,7 @@ index 6091c79..d64027e 100644
      m.gles2_plugin = std::make_unique<Ogre::GLES2Plugin>();
      m.root->installPlugin(m.gles2_plugin.get());
      constexpr const char* kPreferredRenderSystem = "OpenGL ES 2";
-@@ -2257,9 +2364,25 @@ bool Renderer::init(const RendererConfig& requested) {
+@@ -2257,9 +2387,25 @@ bool Renderer::init(const RendererConfig& requested) {
      m.setup_scene();
      if (!m.setup_shader_generator()) return false;
  
@@ -10819,6 +11150,116 @@ index 6091c79..d64027e 100644
      m.fit_camera_to_window();
  
      // Brightness and contrast: the window's last viewport.
+diff --git a/src/render/renderer_archive.cpp b/src/render/renderer_archive.cpp
+index fdd1c7d..2e6b7a6 100644
+--- a/src/render/renderer_archive.cpp
++++ b/src/render/renderer_archive.cpp
+@@ -9,6 +9,11 @@
+ #include <OgreArchiveManager.h>
+ 
+ #include <dirent.h>
++#if defined(TL_PLATFORM_ARKOS)
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#endif
+ 
+ namespace tl::render::renderer_detail {
+ 
+@@ -53,6 +58,16 @@ bool g_material_scripts_indexed = false;
+ // PORT: asset lookup. archive_paths_under()'s answers, by directory and suffix: a unit's
+ // animation is looked up there every time it changes, and the archive does not change.
+ std::unordered_map<std::string, std::vector<std::string>> g_paths_under;
++#if defined(TL_PLATFORM_ARKOS)
++// TL wqf: every archive entry once, by its lower-cased extension (".skeleton", ".cmp"...), each list
++// sorted by the lower-cased folder, for archive_paths_under's questions.
++struct TlPathEntry {
++    std::string lower_path;
++    const Ogre::FileInfo* info;
++};
++std::unordered_map<std::string, std::vector<TlPathEntry>> g_tl_by_ext;
++bool g_tl_by_ext_built = false;
++#endif
+ 
+ std::vector<std::string> g_mod_roots;
+ 
+@@ -156,6 +171,10 @@ void forget_archive_index() {
+     g_material_scripts_indexed = false;
+     g_archive_indexed = false;
+     g_paths_under.clear();
++#if defined(TL_PLATFORM_ARKOS)
++    g_tl_by_ext.clear();
++    g_tl_by_ext_built = false;
++#endif
+ }
+ 
+ /// Build the index if it does not exist yet. Idempotent and cheap after the
+@@ -391,6 +410,65 @@ std::vector<std::string> archive_paths_under(const std::string& dir, const char*
+     const auto known = g_paths_under.find(key);
+     if (known != g_paths_under.end()) return known->second;
+     std::vector<std::string>& out = g_paths_under[key];
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqf: the extension's list, from the first folder at or after `prefix` while it starts with it; the
++    // same matches as the walk below (a name ending in `suffix` has `suffix`'s last extension), sorted alike.
++    static const bool tl_wqf_on = std::getenv("TL_WQF_OFF") == nullptr;
++    static const bool tl_wqf_check = std::getenv("TL_WQF_CHECK") != nullptr;
++    const char* tl_dot = std::strrchr(suffix, '.');
++    if (tl_wqf_on && tl_dot != nullptr) {
++        if (!g_tl_by_ext_built) {
++            g_tl_by_ext_built = true;
++            for (const auto& entry : g_archive_index) {
++                for (const Ogre::FileInfo& info : entry.second) {
++                    const std::string base = lowered(info.basename);
++                    const size_t at = base.rfind('.');
++                    g_tl_by_ext[at == std::string::npos ? std::string() : base.substr(at)].push_back(
++                        TlPathEntry{lowered(info.path), &info});
++                }
++            }
++            for (auto& bucket : g_tl_by_ext) {
++                std::stable_sort(bucket.second.begin(), bucket.second.end(),
++                                 [](const TlPathEntry& a, const TlPathEntry& b) {
++                                     return a.lower_path < b.lower_path;
++                                 });
++            }
++        }
++        const auto bucket = g_tl_by_ext.find(std::string(tl_dot));
++        if (bucket != g_tl_by_ext.end()) {
++            const std::vector<TlPathEntry>& list = bucket->second;
++            auto it = std::lower_bound(list.begin(), list.end(), prefix,
++                                       [](const TlPathEntry& e, const std::string& p) {
++                                           return e.lower_path < p;
++                                       });
++            for (; it != list.end() && it->lower_path.compare(0, prefix.size(), prefix) == 0; ++it) {
++                if (ends_with_lower(it->info->basename, suffix)) {
++                    out.push_back(it->info->path + it->info->basename);
++                }
++            }
++        }
++        std::sort(out.begin(), out.end());
++        if (!tl_wqf_check) return out;
++        std::vector<std::string> walked;
++        for (const auto& entry : g_archive_index) {
++            for (const Ogre::FileInfo& info : entry.second) {
++                if (!ends_with_lower(info.basename, suffix)) continue;
++                const std::string path = lowered(info.path);
++                if (path.size() < prefix.size()) continue;
++                if (path.compare(0, prefix.size(), prefix) != 0) continue;
++                walked.push_back(info.path + info.basename);
++            }
++        }
++        std::sort(walked.begin(), walked.end());
++        if (walked != out) {
++            TL_LOG_WARN("wqf check: '%s' '%s': index %zu path(s), walk %zu", dir.c_str(), suffix,
++                        out.size(), walked.size());
++        } else {
++            TL_LOG_INFO("wqf check: '%s' '%s': %zu path(s), same", dir.c_str(), suffix, out.size());
++        }
++        return out;
++    }
++#endif
+     for (const auto& entry : g_archive_index) {
+         for (const Ogre::FileInfo& info : entry.second) {
+             if (!ends_with_lower(info.basename, suffix)) continue;
 diff --git a/src/render/renderer_combat.cpp b/src/render/renderer_combat.cpp
 index 9fd44d9..4a860a2 100644
 --- a/src/render/renderer_combat.cpp
@@ -10851,10 +11292,10 @@ index 9fd44d9..4a860a2 100644
      if (!unit_node_position(event.node_id, feet)) return false;
      // `getPosition(true)`: the centre, a radius above the feet.
 diff --git a/src/render/renderer_diagnostics.cpp b/src/render/renderer_diagnostics.cpp
-index c8b8793..be02557 100644
+index c8b8793..a33fa0f 100644
 --- a/src/render/renderer_diagnostics.cpp
 +++ b/src/render/renderer_diagnostics.cpp
-@@ -6,6 +6,25 @@
+@@ -6,6 +6,52 @@
  #include "render/skinned_entities.h"
  
  #include <OgreEntity.h>
@@ -10873,14 +11314,41 @@ index c8b8793..be02557 100644
 +#include <set>
 +#include <thread>
 +#include <unordered_set>
++#include <OgreShaderGenerator.h>
 +namespace Ogre { class GpuProgram; }
 +extern "C" __attribute__((weak)) void ogre_tl_warm_link(Ogre::GpuProgram* vp, Ogre::GpuProgram* fp);
 +extern "C" __attribute__((weak)) void tl_arkos_hold_level_start();
++namespace {
++// TL wqc: OGRE decides an entity's skinning (GPU or CPU) the first time it is asked after a
++// material is set, from the shaders the materials hold then, and keeps that answer
++// (Entity::isHardwareAnimationEnabled, per scheme) until a material is set again. A GPU
++// hand-over marks the materials and RTSS rewrites their shaders only at the next frame's
++// validateScheme; the warm-up asks before that (gpu_skin(), the materials' techniques), so
++// the answer was the old shaders': CPU. The entity stayed on the CPU while its materials got
++// skinning shaders, drawn on vertex data without blend weights: the hero gone but for his
++// weapon. So: the skeletal entities' shaders written now (validate), then OGRE's answer
++// dropped (a material set again) so it is taken afresh from the shaders they will draw with.
++void tl_wqc_settle_skinning(Ogre::SceneManager* scene, bool validate) {
++    auto* generator = Ogre::RTShader::ShaderGenerator::getSingletonPtr();
++    for (const auto& entry : scene->getMovableObjects("Entity")) {
++        auto* entity = static_cast<Ogre::Entity*>(entry.second);
++        if (!entity->hasSkeleton() || entity->getNumSubEntities() == 0) continue;
++        if (validate && generator != nullptr) {
++            for (size_t i = 0; i < entity->getNumSubEntities(); ++i) {
++                const Ogre::MaterialPtr& material = entity->getSubEntity(i)->getMaterial();
++                if (material) generator->validateMaterial(Ogre::MSN_SHADERGEN, *material);
++            }
++        }
++        Ogre::SubEntity* first = entity->getSubEntity(0);
++        first->setMaterial(first->getMaterial());
++    }
++}
++}  // namespace
 +#endif
  
  #include <map>
  #include <string>
-@@ -77,6 +96,208 @@ void Renderer::Impl::log_driver_costs(bool print, unsigned frames) {
+@@ -77,6 +123,225 @@ void Renderer::Impl::log_driver_costs(bool print, unsigned frames) {
  // level begins (what the last one left behind).
  void Renderer::Impl::log_scene_census(const char* when) const {
      if (scene == nullptr) return;
@@ -10929,9 +11397,15 @@ index c8b8793..be02557 100644
 +        };
 +        Renderer::Impl* warm_self = const_cast<Renderer::Impl*>(this);
 +        // GPU skinning takes the level's characters now (else in the first frames), so what is
-+        // warmed below is the skinned materials the frames will draw.
-+        if (std::getenv("TL_WQC_VARIANTS_OFF") == nullptr) warm_self->gpu_skinning.step(scene);
++        // warmed below is the skinned materials the frames will draw. Their shaders are then
++        // written and OGRE asked again (tl_wqc_settle_skinning); TL_WQC_SETTLE_OFF=1 leaves that
++        // out (the hero drew only his weapon), TL_WQC_STEP_OFF=1 the hand-over itself.
 +        const bool variants = std::getenv("TL_WQC_VARIANTS_OFF") == nullptr;
++        const bool settle = std::getenv("TL_WQC_SETTLE_OFF") == nullptr;
++        if (variants && std::getenv("TL_WQC_STEP_OFF") == nullptr) {
++            warm_self->gpu_skinning.step(scene);
++            if (settle) tl_wqc_settle_skinning(scene, true);
++        }
 +        auto* shadow_target =
 +            dynamic_cast<renderer_detail::ShadowMapTarget*>(warm_self->shadow_map.listener.get());
 +        std::unordered_set<const Ogre::Entity*> monsters;
@@ -10977,6 +11451,9 @@ index c8b8793..be02557 100644
 +        }
 +        TL_LOG_INFO("shader warm-up: %zu monster(s), %zu material(s) and variant(s)", monsters.size(),
 +                    seen.size() - made0);
++        // Whatever the variants asked of OGRE above (gpu_skin()) is dropped too: the first frame
++        // decides from the shaders it draws with, as a level without the warm-up does.
++        if (variants && settle) tl_wqc_settle_skinning(scene, false);
 +        materials.setActiveScheme(old_scheme);
 +        // The game's lazy tables, read on first use: the first kill of a session built the
 +        // spawn-class index (388 files) and the camera-shake curves in one frame (~200 ms).
@@ -10991,6 +11468,14 @@ index c8b8793..be02557 100644
 +            self->ensure_item_index();
 +            self->ensure_prop_index();
 +            self->ensure_skill_index();
++            // TL wqf: the missile index (the first spawner missile of a session) and wqd's item-by-type
++            // list (the first kill's loot roll), made here behind the loading screen.
++            if (std::getenv("TL_WQF_WARM_OFF") == nullptr) {
++                (void)self->missile_named(std::string());
++                SpawnTables tl_tables;
++                self->build_spawn_context(tl_tables, true);
++                if (tl_tables.context.get_units_by_type) (void)tl_tables.context.get_units_by_type(0u);
++            }
 +            self->ensure_player_skill_files();
 +            self->ensure_effect_data();
 +            self->ensure_sound_index();
@@ -12022,7 +12507,7 @@ index f263742..5f09b50 100644
                      if (presence != trigger_presence.end() &&
                          (!presence->second.presence.active || !presence->second.presence.visible)) {
 diff --git a/src/render/renderer_level.cpp b/src/render/renderer_level.cpp
-index 05dd7ec..7d71619 100644
+index 05dd7ec..fd2bc66 100644
 --- a/src/render/renderer_level.cpp
 +++ b/src/render/renderer_level.cpp
 @@ -23,8 +23,8 @@ void Renderer::Impl::setup_light_map(const tl::formats::AdmSection& rules) {
@@ -12071,7 +12556,7 @@ index 05dd7ec..7d71619 100644
          static_cast<double>(g * 255.0f), static_cast<double>(b * 255.0f), torchlight.c_str(),
          mask.c_str(), lit, light_pool_meshes.size());
  }
-@@ -238,6 +249,202 @@ void Renderer::Impl::aim_light_map(const Ogre::Vector3& focus) {
+@@ -238,6 +249,208 @@ void Renderer::Impl::aim_light_map(const Ogre::Vector3& focus) {
      update_unit_lights(focus);
  }
  
@@ -12248,7 +12733,13 @@ index 05dd7ec..7d71619 100644
 +    if (mode == 0) return;
 +    const bool odd = (++s.frame & 1u) != 0;
 +    const bool draw_light = s.fresh || mode == 2 || odd;
-+    const bool draw_shadow = s.fresh || !odd;
++    // PORT (ArkOS, wqh): the shadow map every frame unless TL_SHADOW_HALF=1 or mode 2; a held
++    // shadow projector shows a moving caster's shadow one frame late every other frame.
++    static const bool shadow_half = [] {
++        const char* v = std::getenv("TL_SHADOW_HALF");
++        return v != nullptr && *v != '\0' && !(v[0] == '0' && v[1] == '\0');
++    }();
++    const bool draw_shadow = s.fresh || !odd || (mode == 1 && !shadow_half);
 +    s.fresh = false;
 +    if (Ogre::RenderTarget* target = light_map_target();
 +        target != nullptr && light_map.camera_node != nullptr) {
@@ -12274,7 +12765,7 @@ index 05dd7ec..7d71619 100644
  /// The shadow map, made once per scene as CGameClient::CGameClient
  /// makes it under SHADOWS_ENABLED (ProjectorRTT cleared to 0.5 grey,
  /// ProjectorBackgroundQuad with RttBackground); set per level as
-@@ -254,8 +461,8 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
+@@ -254,8 +467,8 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
      ShadowMap& map = shadow_map;
      if (!map.texture) {
          map.texture = Ogre::TextureManager::getSingleton().createManual(
@@ -12285,7 +12776,7 @@ index 05dd7ec..7d71619 100644
  
          map.camera = scene->createCamera("tl/ProjectorCamShadow");
          map.camera->setAspectRatio(1.0f);
-@@ -271,7 +478,14 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
+@@ -271,7 +484,14 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
          Ogre::RenderTarget* target = map.texture->getBuffer()->getRenderTarget();
          map.viewport = target->addViewport(map.camera);
          map.viewport->setShadowsEnabled(false);
@@ -12300,7 +12791,7 @@ index 05dd7ec..7d71619 100644
          map.viewport->setBackgroundColour(
              Ogre::ColourValue(kShadowMapClear, kShadowMapClear, kShadowMapClear, 1.0f));
          map.viewport->setOverlaysEnabled(false);
-@@ -292,6 +506,9 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
+@@ -292,6 +512,9 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
          target->addListener(map.listener.get());
      }
  
@@ -12310,7 +12801,7 @@ index 05dd7ec..7d71619 100644
      set_light_map_texture(map.background_material,
                            rules.string_or("SHADOWFADE", "media/sharedtextures/shadowfade.dds"));
      // The clip distances before the extents, as setup_light_map() says why.
-@@ -305,7 +522,8 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
+@@ -305,7 +528,8 @@ void Renderer::Impl::setup_shadow_map(const tl::formats::AdmSection& rules) {
          map.camera->setProjectionType(Ogre::PT_PERSPECTIVE);
          map.camera->setFOVy(Ogre::Degree(kShadowMapFovDegrees));
      }
@@ -12772,7 +13263,7 @@ index 7c4f94d..18f5161 100644
  
  }  // namespace tl::render
 diff --git a/src/render/renderer_player.cpp b/src/render/renderer_player.cpp
-index b8342ec..6efd787 100644
+index b8342ec..3c9d580 100644
 --- a/src/render/renderer_player.cpp
 +++ b/src/render/renderer_player.cpp
 @@ -4,6 +4,22 @@
@@ -12919,7 +13410,35 @@ index b8342ec..6efd787 100644
  }
  
  void Renderer::Impl::step_player(float delta, const tl::core::InputState& stick) {
-@@ -1473,12 +1575,251 @@ void Renderer::Impl::update_dialog_tags(const std::string& unit, const std::stri
+@@ -623,7 +725,12 @@ void Renderer::Impl::drive_player(float delta) {
+         update_pad_selection(false);
+ 
+         if (std::abs(in.move_x) > 0.5f) {
+-            if (!inventory_stick_x_held) quest_dialog.toggle_rewards();
++            if (!inventory_stick_x_held) {
++                quest_dialog.toggle_rewards();
++#if defined(TL_PLATFORM_ARKOS)
++                if (tl_wqm_on()) play_ui(tl::core::InterfaceSound::Navigate);  // TL wqm
++#endif
++            }
+             inventory_stick_x_held = true;
+         } else {
+             inventory_stick_x_held = false;
+@@ -758,6 +865,13 @@ void Renderer::Impl::drive_player(float delta) {
+         }
+     }
+     inventory_button_held = in.inventory;
++#if defined(TL_PLATFORM_ARKOS)
++    {
++        // TL wqf: a menu shown while its rows waited (renderer_screens.cpp) is refreshed now.
++        extern bool g_tl_menu_stale;
++        if (g_tl_menu_stale && inventory_menu.visible()) update_menu();
++    }
++#endif
+ 
+     step_keyboard_extras(in);
+ 
+@@ -1473,12 +1587,251 @@ void Renderer::Impl::update_dialog_tags(const std::string& unit, const std::stri
      apply_machine_events(machine, events);
  }
  
@@ -13171,7 +13690,23 @@ index b8342ec..6efd787 100644
          const auto range = nodes.equal_range(event.node_id);
  
          switch (event.action) {
-@@ -1961,6 +2302,31 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -1486,6 +1839,15 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+                 for (auto it = range.first; it != range.second; ++it) {
+                     it->second->setVisible(event.on);
+                 }
++#if defined(TL_PLATFORM_ARKOS)
++                {
++                    // TL wqg: the nodes hidden by the script, for animation particles (renderer_world.cpp).
++                    void tl_wqg_script_visible(const void* node, bool on);
++                    for (auto it = range.first; it != range.second; ++it) {
++                        tl_wqg_script_visible(static_cast<const void*>(it->second), event.on);
++                    }
++                }
++#endif
+                 // And the particle systems this node placed: a Layout Link Particle's
+                 // content is a nested layout, not in scripted_nodes.
+                 const size_t systems = show_node_particles(event, nodes);
+@@ -1961,6 +2323,31 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
                  }
                  // One unit or all: an Animation Controller names a MONSTER (all of that
                  // name); a hunt names its node.
@@ -13203,7 +13738,7 @@ index b8342ec..6efd787 100644
                  bool one_only = false;
                  if (event.node_id != 0) {
                      for (auto it = units.first; it != units.second; ++it) {
-@@ -1970,6 +2336,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -1970,6 +2357,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
  
                  size_t reached = 0;
                  for (auto it = units.first; it != units.second; ++it) {
@@ -13211,7 +13746,7 @@ index b8342ec..6efd787 100644
                      if (one_only && it->second.node != event.node_id) continue;
                      if (event.on) {
                          Ogre::AnimationState* started = nullptr;
-@@ -2460,9 +2827,22 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -2460,9 +2848,22 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
              case ScriptAction::Strike: {
                  // `CCharacter::rollAttack` decided the blow; `applyDamage` lands
                  // it on whoever it names.
@@ -13234,7 +13769,7 @@ index b8342ec..6efd787 100644
                  strike_interrupt(event);
                  // What rollAttack shows: the hit particle
                  // on the one struck (not for 0 damage), the strike particle.
-@@ -2472,6 +2852,23 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -2472,6 +2873,23 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
                      Ogre::Vector3 at = Ogre::Vector3::ZERO;
                      if (unit_node_position(event.node_id, from) &&
                          unit_node_position(event.target_node, at)) {
@@ -13258,7 +13793,7 @@ index b8342ec..6efd787 100644
                          tl::core::UnitStats victim = player_stats;
                          CharacterRef struck;
                          if (event.target_node != 0) {
-@@ -2482,6 +2879,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -2482,6 +2900,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
                                                                    : std::string());
                              struck = character_ref(event.target_node, of);
                          }
@@ -13266,7 +13801,7 @@ index b8342ec..6efd787 100644
                          if (!event.blocked && event.amount != 0.0f) {
                              play_hit_particle(victim, from, at, struck);
                          }
-@@ -2520,6 +2918,10 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -2520,6 +2939,10 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
                          hurt_player(event.amount, who, event.node_id, !event.over_time);
                      }
                  } else {
@@ -13277,7 +13812,7 @@ index b8342ec..6efd787 100644
                      std::string unit;
                      for (const auto& entry : scene_units) {
                          if (entry.second.node == event.target_node) unit = entry.first;
-@@ -2529,6 +2931,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
+@@ -2529,6 +2952,7 @@ void Renderer::Impl::apply_script_events(const std::vector<tl::core::ScriptEvent
                              if (made.id == event.target_node) unit = made.unit;
                          }
                      }
@@ -13285,6 +13820,28 @@ index b8342ec..6efd787 100644
                      strike_glancing(event);
                      tl::core::KillingBlow blow;
                      blow.has_direction = event.has_direction;
+diff --git a/src/render/renderer_portal.cpp b/src/render/renderer_portal.cpp
+index 51018ef..cfb7ae7 100644
+--- a/src/render/renderer_portal.cpp
++++ b/src/render/renderer_portal.cpp
+@@ -316,11 +316,17 @@ void Renderer::Impl::open_waypoint_menu() {
+     waypoint_stick_held = true;
+     refresh_waypoint_menu();
+     waypoint_screen.show();
++#if defined(TL_PLATFORM_ARKOS)
++    if (tl_wqm_on()) play_ui(tl::core::InterfaceSound::MenuOpen);  // TL wqm
++#endif
+     TL_LOG_INFO("waypoints: the menu opens with %zu row(s)", waypoint_rows.size());
+ }
+ 
+ void Renderer::Impl::close_waypoint_menu() {
+     // `CWaypointMenu::setOpen(false)`.
++#if defined(TL_PLATFORM_ARKOS)
++    if (waypoint_screen.visible() && tl_wqm_on()) play_ui(tl::core::InterfaceSound::MenuClose);  // TL wqm
++#endif
+     waypoint_screen.hide();
+     TL_LOG_INFO("waypoints: the menu closes");
+ }
 diff --git a/src/render/renderer_poses.cpp b/src/render/renderer_poses.cpp
 index 4edcbb8..9be935c 100644
 --- a/src/render/renderer_poses.cpp
@@ -13556,8 +14113,91 @@ index 4edcbb8..9be935c 100644
          Ogre::SkeletonInstance* skeleton = entity->getSkeleton();
          for (Ogre::AnimationState* state :
               entity->getAllAnimationStates()->getEnabledAnimationStates()) {
+diff --git a/src/render/renderer_screens.cpp b/src/render/renderer_screens.cpp
+index 3760bf1..4ee5f41 100644
+--- a/src/render/renderer_screens.cpp
++++ b/src/render/renderer_screens.cpp
+@@ -3,8 +3,19 @@
+ // declarations are in renderer_impl.h.
+ #include "core/run_config.h"
+ #include "render/renderer_impl.h"
++#if defined(TL_PLATFORM_ARKOS)
++#include <cstdlib>
++#endif
+ 
+ namespace tl::render {
++#if defined(TL_PLATFORM_ARKOS)
++// TL wqf: the inventory menu's rows wait while it is closed (update_menu); renderer_player.cpp catches up.
++bool g_tl_menu_stale = false;
++static bool tl_wqf_menu_on() {
++    static const bool on = std::getenv("TL_WQF_MENU_OFF") == nullptr;
++    return on;
++}
++#endif
+ bool Renderer::game_hud_ready() const { return impl_->game_hud.ready(); }
+ 
+ bool Renderer::dump_game_hud(const std::string& png_path) {
+@@ -50,6 +61,18 @@ void Renderer::Impl::update_menu() {
+ 
+     if (player_inventory.effect_context().types == nullptr) refresh_inventory_effects();
+ 
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqf: nothing of the menu is on screen: its rows, stats and tray wait for it to open (each way of
++    // opening it calls this once it shows). The character's hit points are kept as before.
++    if (tl_wqf_menu_on() && !inventory_menu.visible() && !inventory_menu.item_select_open() &&
++        !inventory_menu.pet_commands_open() && !inventory_menu.spell_remove_open()) {
++        player_character.set_hp(player_health.current, player_health.max);
++        g_tl_menu_stale = true;
++        return;
++    }
++    g_tl_menu_stale = false;
++#endif
++
+     // `CStatsMenu::update`'s rows: `core/character_sheet.h`. The bare hands are
+     // the attack `setLevel(LEVEL, true)` made at creation, as `player_unarmed_blow`
+     // has it.
+@@ -277,6 +300,9 @@ bool Renderer::Impl::open_quest_offer(const std::string& unit) {
+     }
+ 
+     quest_dialog.set_state(state);
++#if defined(TL_PLATFORM_ARKOS)
++    if (!quest_dialog.visible() && tl_wqm_on()) play_ui(tl::core::InterfaceSound::MenuOpen);  // TL wqm
++#endif
+     quest_dialog.show();
+     set_quest_dialog_interactive(true);
+     // `CQuestDialogMenu::setNPC` plays the chosen dialog's recording.
+@@ -989,6 +1015,9 @@ void Renderer::Impl::close_quest_offer() {
+     // `CQuestDialogMenu::setOpen(false)`
+     // stops the dialog's sound.
+     if (quest_dialog.visible()) stop_dialog_sound();
++#if defined(TL_PLATFORM_ARKOS)
++    if (quest_dialog.visible() && tl_wqm_on()) play_ui(tl::core::InterfaceSound::MenuClose);  // TL wqm
++#endif
+     quest_dialog.hide();
+     set_quest_dialog_interactive(false);
+     offered_quest = nullptr;
+@@ -1124,6 +1153,9 @@ bool Renderer::Impl::open_script_dialog(const tl::core::ScriptEvent& event,
+         }
+     }
+     quest_dialog.set_state(state);
++#if defined(TL_PLATFORM_ARKOS)
++    if (!quest_dialog.visible() && tl_wqm_on()) play_ui(tl::core::InterfaceSound::MenuOpen);  // TL wqm
++#endif
+     quest_dialog.show();
+     set_quest_dialog_interactive(true);
+     offered_quest = quest;
+@@ -1620,6 +1652,9 @@ void Renderer::open_inventory() {
+     if (m.inventory_menu.ready()) {
+         m.update_menu();
+         m.inventory_menu.show();
++#if defined(TL_PLATFORM_ARKOS)
++        if (g_tl_menu_stale) m.update_menu();
++#endif
+         m.update_character_preview(0.0f);
+         if (m.automap_initialized) m.automap.hide();
+     }
 diff --git a/src/render/renderer_session.cpp b/src/render/renderer_session.cpp
-index 14a4a2c..54e5baf 100644
+index 14a4a2c..4f25245 100644
 --- a/src/render/renderer_session.cpp
 +++ b/src/render/renderer_session.cpp
 @@ -3,6 +3,15 @@
@@ -13609,9 +14249,9 @@ index 14a4a2c..54e5baf 100644
          } else {
 +#if defined(TL_PLATFORM_ARKOS)
 +            {
-+                const int focus_was = m.menu.focused_row();
++                const int focus_was = m.menu.tl_highlight();
 +                action = m.menu.update(m.menu.with_pointer(input));
-+                if (action == MenuAction::None && m.menu.focused_row() != focus_was)
++                if (action == MenuAction::None && m.menu.tl_highlight() != focus_was)
 +                    m.play_ui(tl::core::InterfaceSound::Navigate);
 +            }
 +#else
@@ -13646,15 +14286,54 @@ index 14a4a2c..54e5baf 100644
      // `setGameState`, after the seed: `resetQuestManager(false)`,
      // with no player made yet.
      Impl& m = *impl_;
-@@ -2981,7 +3024,16 @@ MenuAction Renderer::run_difficulty_menu(tl::core::DifficultyMenu& state,
+@@ -2848,6 +2891,9 @@ MenuAction Renderer::run_character_create(const std::string& dump_png, std::stri
+     if (!preselect.empty()) m.create_screen.select(preselect);
+     chosen = m.create_screen.chosen();
+     if (!chosen.empty()) show_player_class(chosen);
++#if defined(TL_PLATFORM_ARKOS)
++    if (m.tl_wqm_on()) m.play_ui(tl::core::InterfaceSound::MenuOpen);  // TL wqm: the screen's open sound
++#endif
+ 
+     // Before anything has been pointed at, so it means the same on both targets.
+     if (!dump_png.empty()) dump_frame(dump_png);
+@@ -2907,7 +2953,18 @@ MenuAction Renderer::run_character_create(const std::string& dump_png, std::stri
+         last = now;
+ 
+         const tl::core::InputState input = tl::core::poll_input();
++#if defined(TL_PLATFORM_ARKOS)
++        {
++            // TL wql: the focus moved: the navigate sound, as the main menu's.
++            const int tl_was = m.create_screen.tl_focus_key();
++            action = m.create_screen.update(m.create_screen.with_pointer(input));
++            static const bool tl_on = std::getenv("TL_WQL_OFF") == nullptr;
++            if (tl_on && action == MenuAction::None && m.create_screen.tl_focus_key() != tl_was)
++                m.play_ui(tl::core::InterfaceSound::Navigate);
++        }
++#else
+         action = m.create_screen.update(m.create_screen.with_pointer(input));
++#endif
+ 
+         // A different class means a different body on the backdrop. Done here
+         // rather than inside the screen, which knows nothing about the scene.
+@@ -2937,6 +2994,9 @@ MenuAction Renderer::run_character_create(const std::string& dump_png, std::stri
+     m.create_screen.destroy();
+ 
+     if (action == MenuAction::None) action = MenuAction::Quit;
++#if defined(TL_PLATFORM_ARKOS)
++    if (action == MenuAction::Quit && m.tl_wqm_on()) m.play_ui(tl::core::InterfaceSound::MenuClose);  // TL wqm: Back
++#endif
+     TL_LOG_INFO("character creation: %s (%s '%s', %s '%s')",
+                 action == MenuAction::NewGame ? "start" : "back", chosen.c_str(),
+                 m.created_player_name.c_str(), pet.c_str(), m.created_pet_name.c_str());
+@@ -2981,7 +3041,16 @@ MenuAction Renderer::run_difficulty_menu(tl::core::DifficultyMenu& state,
          const float delta = std::min(static_cast<float>(now - last) * 0.001f, 0.1f);
          last = now;
  
 +#if defined(TL_PLATFORM_ARKOS)
 +        {
-+            const int focus_was = m.menu.focused_row();
++            const int focus_was = m.menu.tl_highlight();
 +            action = m.menu.update(m.menu.with_pointer(tl::core::poll_input()));
-+            if (action == MenuAction::None && m.menu.focused_row() != focus_was)
++            if (action == MenuAction::None && m.menu.tl_highlight() != focus_was)
 +                m.play_ui(tl::core::InterfaceSound::Navigate);
 +        }
 +#else
@@ -13663,6 +14342,53 @@ index 14a4a2c..54e5baf 100644
  
          m.advance(delta);
          if (!m.root->renderOneFrame()) break;
+@@ -3079,12 +3148,32 @@ MenuAction Renderer::run_load_character(tl::core::ContinueMenu& state,
+         return MenuAction::Back;
+     }
+ 
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqm: the screen's open sound, once: X (view another character) comes back here.
++    static bool tl_load_open = false;
++    if (!tl_load_open) {
++        tl_load_open = true;
++        if (m.tl_wqm_on()) m.play_ui(tl::core::InterfaceSound::MenuOpen);
++    }
++#endif
+     // The game's mods, which `selectCharacter` holds a save's against (none on the console).
+     const std::vector<std::string>& mods = m.config.mod_names;
+     MenuAction action = MenuAction::None;
+     // One button, as `vfunc_12` takes it, and what it led to.
+     auto press = [&](tl::core::PadButton button, bool bumpers) {
++#if defined(TL_PLATFORM_ARKOS)
++        const int tl_sel = state.selected();
++        const bool tl_del = state.delete_confirm_shown();
++#endif
+         tl::core::ContinuePress did = state.press(button, bumpers, /*loading=*/false, mods);
++#if defined(TL_PLATFORM_ARKOS)
++        // TL wqm: the click on a move; the Delete Character box's open and close.
++        if (m.tl_wqm_on()) {
++            if (state.selected() != tl_sel) m.play_ui(tl::core::InterfaceSound::Navigate);
++            if (!tl_del && state.delete_confirm_shown()) m.play_ui(tl::core::InterfaceSound::MenuOpen);
++            if (tl_del && !state.delete_confirm_shown() && !did.delete_file) m.play_ui(tl::core::InterfaceSound::MenuClose);
++        }
++#endif
+         if (did.delete_file) {
+             TL_LOG_INFO("load character: deleting '%s'", did.delete_path.c_str());
+             if (host.remove) host.remove(did.delete_path);
+@@ -3182,6 +3271,13 @@ MenuAction Renderer::run_load_character(tl::core::ContinueMenu& state,
+     m.config.turntable_degrees_per_second = turntable;
+     screen.hide();
+     if (action == MenuAction::None) action = MenuAction::Quit;
++#if defined(TL_PLATFORM_ARKOS)
++    // TL wqm: leaving (not viewing another character): the next entry opens with its sound again; Back closes.
++    if (action != MenuAction::LoadCharacter) {
++        tl_load_open = false;
++        if (action == MenuAction::Back && m.tl_wqm_on()) m.play_ui(tl::core::InterfaceSound::MenuClose);
++    }
++#endif
+     TL_LOG_INFO("load character: %s", action == MenuAction::Continue        ? "continue"
+                                       : action == MenuAction::LoadCharacter ? "view"
+                                       : action == MenuAction::Back          ? "back"
 diff --git a/src/render/renderer_unit_skills.cpp b/src/render/renderer_unit_skills.cpp
 index 3d78898..28784a4 100644
 --- a/src/render/renderer_unit_skills.cpp
@@ -13828,10 +14554,10 @@ index 1110fdd..867c0bf 100644
      std::uintptr_t native_window = 0;
      window->getCustomAttribute("WINDOW", &native_window);
 diff --git a/src/render/renderer_world.cpp b/src/render/renderer_world.cpp
-index 664e42a..44174b2 100644
+index 664e42a..74517d5 100644
 --- a/src/render/renderer_world.cpp
 +++ b/src/render/renderer_world.cpp
-@@ -5,6 +5,14 @@
+@@ -5,6 +5,17 @@
  #include "render/gl_thread.h"
  #include "render/renderer_impl.h"
  
@@ -13841,12 +14567,42 @@ index 664e42a..44174b2 100644
 +#include <algorithm>
 +#include <chrono>
 +#include <unordered_set>
++#if defined(TL_PLATFORM_ARKOS)
++#include <cstdlib>
++#endif
 +#endif
 +
  #if defined(TL_PLATFORM_ANDROID)
  #include "platform/android/android_glue.h"
  
-@@ -1109,11 +1117,42 @@ void Renderer::Impl::step_unit_sounds() {
+@@ -12,6 +23,26 @@
+ #endif
+ 
+ namespace tl::render {
++#if defined(TL_PLATFORM_ARKOS)
++// TL wqg: the nodes the level's script has hidden (SetVisible off), kept by renderer_player.cpp.
++static std::unordered_set<const void*> g_tl_script_hidden;
++void tl_wqg_script_visible(const void* node, bool on) {
++    if (on) {
++        g_tl_script_hidden.erase(node);
++    } else {
++        g_tl_script_hidden.insert(node);
++    }
++}
++// Whether `node` or a node above it is one of them.
++static bool tl_wqg_hidden(const Ogre::Node* node) {
++    static const bool on = std::getenv("TL_WQG_OFF") == nullptr;
++    if (!on || g_tl_script_hidden.empty()) return false;
++    for (; node != nullptr; node = node->getParent()) {
++        if (g_tl_script_hidden.count(static_cast<const void*>(node)) != 0) return true;
++    }
++    return false;
++}
++#endif
+ float Renderer::Impl::scene_animation_length(const std::string& unit,
+                                              const std::string& animation) {
+     if (names_the_bind_pose(animation)) return -1.0f;
+@@ -1109,11 +1140,42 @@ void Renderer::Impl::step_unit_sounds() {
  void Renderer::Impl::step_unit_particle_keys() {
      load_unit_themes();
      // A trigger whose unit has left the scene goes with it.
@@ -13889,7 +14645,7 @@ index 664e42a..44174b2 100644
          if (live) {
              ++i;
              continue;
-@@ -1159,8 +1198,36 @@ void Renderer::Impl::step_unit_particle_keys() {
+@@ -1159,8 +1221,36 @@ void Renderer::Impl::step_unit_particle_keys() {
          unit.key_animation = unit.playing;
          unit.key_time = now;
          if (now == was) continue;
@@ -13926,7 +14682,21 @@ index 664e42a..44174b2 100644
          for (size_t index = 0; index < tags.size(); ++index) {
              const tl::core::AnimationTag& tag = tags[index];
              // CCharacter::updateAnimation: a themed
-@@ -1577,6 +1644,201 @@ bool Renderer::Impl::room_piece_in_view(const Ogre::Entity* entity) const {
+@@ -1230,6 +1320,13 @@ void Renderer::Impl::step_unit_particle_keys() {
+             const bool passed =
+                 now < was ? (was < when || now >= when) : (was < when && now >= when);
+             if (!passed) continue;
++#if defined(TL_PLATFORM_ARKOS)
++            // TL wqg: a unit the script has hidden releases no particles (a hidden looping cast).
++            if (spawns && unit.entity != nullptr && !unit.entity->getVisible() &&
++                tl_wqg_hidden(unit.entity->getParentSceneNode())) {
++                continue;
++            }
++#endif
+ 
+             if (removes || removes_own) {
+                 const std::string layout = cleaned_layout(tag.layout);
+@@ -1577,6 +1674,201 @@ bool Renderer::Impl::room_piece_in_view(const Ogre::Entity* entity) const {
      return camera->isVisible(box);
  }
  
@@ -14128,7 +14898,7 @@ index 664e42a..44174b2 100644
  // `CLevel::updateCharacterAnimation(dt, speed, player)`:
  // of the near characters the player's
  // `updateAnimation` takes the level's time as it is, every other one's
-@@ -1586,6 +1848,35 @@ void Renderer::Impl::step_near_poses(float level_delta, float rate) {
+@@ -1586,6 +1878,35 @@ void Renderer::Impl::step_near_poses(float level_delta, float rate) {
      const std::string player_state = player_control && subject != nullptr && subject->getMesh()
                                           ? animation_named(subject, player_animation)
                                           : std::string();
@@ -14164,7 +14934,7 @@ index 664e42a..44174b2 100644
      for (Ogre::Entity* entity : animated()) {
          Ogre::AnimationStateSet* states = entity->getAllAnimationStates();
          if (states == nullptr) continue;
-@@ -1617,9 +1908,12 @@ void Renderer::Impl::count_player_footsteps(float was, float now) {
+@@ -1617,9 +1938,12 @@ void Renderer::Impl::count_player_footsteps(float was, float now) {
  
  void Renderer::Impl::advance(float delta) {
      const tl::core::SectionScope whole(tl::core::Section::Update);
@@ -14180,7 +14950,7 @@ index 664e42a..44174b2 100644
      // `CGameClient::updateIngame`: the particle falloff is measured
      // from the player, written every frame.
      if (subject_node) {
-@@ -1663,16 +1957,25 @@ void Renderer::Impl::advance(float delta) {
+@@ -1663,16 +1987,25 @@ void Renderer::Impl::advance(float delta) {
      // times the speed. DIVERGENCE: the original splits it into steps of <= 0.016 s.
      const float level_delta = speed * 0.3f < delta ? speed * 0.3f : delta;
      const float world_delta = level_delta * speed;
@@ -14211,7 +14981,7 @@ index 664e42a..44174b2 100644
      }
      // CGameUI::updateIngameUI, per banner: the timer runs down first; only once it
      // has expired does the alpha fall by 2.0 a second, clamped at zero.
-@@ -1687,15 +1990,21 @@ void Renderer::Impl::advance(float delta) {
+@@ -1687,15 +2020,21 @@ void Renderer::Impl::advance(float delta) {
      // theirs, then the queue takes its turn (`CGameUI::updateIngameUI`).
      // Here and not with the pad, so a run that polls no pad has
      // them too.
@@ -14238,7 +15008,7 @@ index 664e42a..44174b2 100644
  
      // The held attack button when no pad was read (headless), before the animation is
      // chosen; let go while the character follows a route.
-@@ -1709,8 +2018,11 @@ void Renderer::Impl::advance(float delta) {
+@@ -1709,8 +2048,11 @@ void Renderer::Impl::advance(float delta) {
      // Before anything is stepped: a swing that started this frame has to be on
      // the skeleton before the skeleton is advanced, or its first frame is the
      // previous animation's.
@@ -14252,7 +15022,7 @@ index 664e42a..44174b2 100644
  
      // Every enabled state, walking the full map (addTime() must not mutate the enabled
      // list). A gait plays at speed / RUNNINGSPEED so feet do not skate; a swing at
-@@ -1738,15 +2050,21 @@ void Renderer::Impl::advance(float delta) {
+@@ -1738,15 +2080,21 @@ void Renderer::Impl::advance(float delta) {
          config.travel->play_time += level_delta;
      if (!paused) {
          std::optional<tl::core::SectionScope> section(std::in_place, tl::core::Section::Animation);
@@ -14277,7 +15047,7 @@ index 664e42a..44174b2 100644
  
          // Everything the level animates, NPCs and props, each at its node's SPEED. One
          // started by play_scene_animation() goes through its animator
-@@ -1754,6 +2072,41 @@ void Renderer::Impl::advance(float delta) {
+@@ -1754,6 +2102,41 @@ void Renderer::Impl::advance(float delta) {
          // CGenericModelDescriptor::update and
          // CRoomPieceDescriptor::update, which calls
          // CRoomPiece::updateAnimation after a camera test.
@@ -14319,7 +15089,7 @@ index 664e42a..44174b2 100644
          for (const SceneAnimation& animation : scene_animations) {
              if (animation.room_piece && !room_piece_in_view(animation.entity)) continue;
              const bool modelled = step_entity_animation(animation.entity, world_delta);
-@@ -1765,48 +2118,100 @@ void Renderer::Impl::advance(float delta) {
+@@ -1765,48 +2148,100 @@ void Renderer::Impl::advance(float delta) {
                  }
              }
          }
@@ -14437,7 +15207,7 @@ index 664e42a..44174b2 100644
      } else if (conversation_open()) {
          step_conversation_poses(level_delta, rate);
      }
-@@ -1814,30 +2219,49 @@ void Renderer::Impl::advance(float delta) {
+@@ -1814,30 +2249,49 @@ void Renderer::Impl::advance(float delta) {
      // The player's effects age before the script reads totals; not while paused
      // (CLevel::update runs them). updateCameraOpacity is in play only,
      // never in updateMenu.
@@ -14493,7 +15263,7 @@ index 664e42a..44174b2 100644
          const unsigned long long s0 = root->getTimer()->getMicroseconds();
          step_script(level_delta);
          prof_script_us += root->getTimer()->getMicroseconds() - s0;
-@@ -1845,21 +2269,51 @@ void Renderer::Impl::advance(float delta) {
+@@ -1845,21 +2299,51 @@ void Renderer::Impl::advance(float delta) {
  
      // Outside step_script(), which returns early on a level that wires nothing: floaty
      // lines and A-started conversations are not wires.
@@ -14555,7 +15325,35 @@ index 664e42a..44174b2 100644
      // `updateIngame`: the `LEVELPARTICLE` layout
      // (`+0x1080`) is set to the player's position.
      if (level_particle_node != nullptr && subject_node != nullptr) {
-@@ -1950,6 +2404,9 @@ void Renderer::run() {
+@@ -1874,6 +2358,11 @@ void Renderer::Impl::advance(float delta) {
+     }
+ }
+ 
++#if defined(TL_PLATFORM_ARKOS)
++// PORT (RG353V, wqe): platform_frame.cpp; weak so a build without it keeps the measured time.
++extern "C" __attribute__((weak)) float tl_arkos_paced_delta(float measured);
++#endif
++
+ void Renderer::run() {
+     Impl& m = *impl_;
+     if (m.config.headless) return;
+@@ -1910,7 +2399,15 @@ void Renderer::run() {
+         }
+         // CGame::frameStarted: CGame::update takes the
+         // frame's time held to 0.1 s.
++#if defined(TL_PLATFORM_ARKOS)
++        // PORT (RG353V, wqe): under the frame lock, how far apart the last two frames were shown
++        // (vblank stamps), not the clock read here before the deferred present's vblank wait.
++        const float measured = static_cast<float>(now - last) * 0.001f;
++        const float delta = std::min(
++            tl_arkos_paced_delta != nullptr ? tl_arkos_paced_delta(measured) : measured, 0.1f);
++#else
+         const float delta = std::min(static_cast<float>(now - last) * 0.001f, 0.1f);
++#endif
+         last = now;
+ 
+         // Movement before animation, so the pose advances by the rate the speed
+@@ -1950,6 +2447,9 @@ void Renderer::run() {
              const unsigned long long queued = m.frame_clock.queued_us;
              if (queued >= r0 && queued <= r1) m.prof_submit_us += queued - r0;
              m.save_scripted_shot();
@@ -14565,7 +15363,7 @@ index 664e42a..44174b2 100644
          } catch (const Ogre::Exception& e) {
              TL_LOG_ERROR("render failed, ending the run: %s", e.getFullDescription().c_str());
              break;
-@@ -2020,6 +2477,18 @@ void Renderer::run() {
+@@ -2020,6 +2520,18 @@ void Renderer::run() {
                      ms(m.prof_script_us), ms(m.frame_phases.controllers),
                      ms(m.frame_phases.scene_graph), ms(m.frame_phases.cull),
                      ms(m.frame_phases.draw));
@@ -14584,7 +15382,7 @@ index 664e42a..44174b2 100644
                  // The same two phases by what was drawn, and the skinning
                  // hand-over's own cost with what it has on the GPU right now.
                  using Phases = Impl::FramePhases;
-@@ -2110,6 +2579,9 @@ void Renderer::run() {
+@@ -2110,6 +2622,9 @@ void Renderer::run() {
              Impl::log_driver_costs(windows > 0, frames);
              m.prof_drive_us = m.prof_select_us = m.prof_advance_us = m.prof_render_us = 0;
              m.prof_submit_us = m.prof_script_us = m.prof_skin_us = 0;
@@ -14594,7 +15392,7 @@ index 664e42a..44174b2 100644
              m.log_sections(frames, windows > 0);
              ++windows;
              frames = 0;
-@@ -2232,7 +2704,7 @@ void Renderer::shutdown() {
+@@ -2232,7 +2747,7 @@ void Renderer::shutdown() {
      m.root.reset();
      // Nothing is loading once the renderer is gone.
      tl::core::set_loading_boost(false);

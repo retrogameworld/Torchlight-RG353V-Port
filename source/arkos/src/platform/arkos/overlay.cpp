@@ -313,7 +313,7 @@ void draw_keyboard(float s) {
         }
     }
     // What the buttons do, with the RG353V's letters.
-    const std::string hint = "B type   Y delete   X abc   START done   A cancel";
+    const std::string hint = "A type   X delete   Y abc   START done   B cancel";
     const float hs = 0.52f * s;
     text(hint, px + (pw - text_width(hint, hs)) / 2, py + ph - 20 * s, hs, 230, 165, 65);
 }

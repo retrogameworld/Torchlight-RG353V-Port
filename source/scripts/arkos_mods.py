@@ -148,16 +148,23 @@ edit("src/render/renderer.cpp",
      "#endif\n")
 
 # The main menu's highlight moving plays the game's navigate sound (menunavigate.wav), as the console's
-# menus do; the port's main menu moved silently.
+# menus do; the port's main menu moved silently. (The highlight is the menu's `selected_`: `focused_row()` is
+# -1 for every button but the editor's floor steps, so comparing it never heard a move - fixed 2026-12-09.)
+edit("src/render/menu.h",
+     "    int focused_row() const {\n",
+     "#if defined(TL_PLATFORM_ARKOS)\n"
+     "    int tl_highlight() const { return selected_; }  // (the main menu's navigate sound, renderer_session)\n"
+     "#endif\n"
+     "    int focused_row() const {\n")
 for old in ("            action = m.menu.update(m.menu.with_pointer(input));\n",
             "        action = m.menu.update(m.menu.with_pointer(tl::core::poll_input()));\n"):
     indent = old[:len(old) - len(old.lstrip())]
     edit("src/render/renderer_session.cpp", old,
          "#if defined(TL_PLATFORM_ARKOS)\n"
          + indent + "{\n"
-         + indent + "    const int focus_was = m.menu.focused_row();\n"
+         + indent + "    const int focus_was = m.menu.tl_highlight();\n"
          + old.replace(indent, indent + "    ", 1)
-         + indent + "    if (action == MenuAction::None && m.menu.focused_row() != focus_was)\n"
+         + indent + "    if (action == MenuAction::None && m.menu.tl_highlight() != focus_was)\n"
          + indent + "        m.play_ui(tl::core::InterfaceSound::Navigate);\n"
          + indent + "}\n"
          + "#else\n" + old + "#endif\n")
