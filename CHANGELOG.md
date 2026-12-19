@@ -3,6 +3,23 @@
 What changed in each release of Torchlight for the RG353V (Torchlight Rekindled built for ArkOS). The newest is at
 the top.
 
+## v1.0.7 (2026-12-19)
+- The new frame rate limit is 60 fps. Short runs on the RG353V measured 49-56 fps in town and the first mine.
+  Two crowded combat tests averaged 32 and 36 fps. Heavy fights can still dip below 30 fps.
+- The GPU can skip more dungeon scenery outside the camera. The engine reuses enemy and skill data and
+  prepares common combat effects and entrance animations during loading.
+- The HUD stays at 640 x 480 and the world at 512 x 384. New installs turn off 4x scene anti-aliasing to save
+  GPU time. Thin edges can shimmer. Set `scene_msaa=4` if you prefer smoother edges.
+
+**Upgrading from v1.0.2 or earlier?** Hold **L1** while starting Torchlight with Wi-Fi on, or extract the
+release ZIP over your existing port. Your saves and `config.txt` are preserved. To use the new defaults,
+close the game, edit these two lines in `ports/torchlight/config.txt` and restart it.
+
+```ini
+frame_lock=60
+scene_msaa=0
+```
+
 ## v1.0.2 (2026-12-10)
 - **The right button letters.** PortMaster maps the RG353V's pad by its printed letters (the game's A is the
   RG353V's A, on the right), but the button pictures were drawn by the Xbox pad's places, so every prompt showed the

@@ -1,0 +1,807 @@
+--- a/src/core/script.h
++++ b/src/core/script.h
+@@ -200,7 +200,12 @@
+     /// (`updateCharacters`, `findCharacterWithinView`),
+     /// so characters of different layouts see and strike one another.
+     /// Null: this machine alone.
+-    void set_level_machines(const std::vector<LevelScript*>* machines) { level_ = machines; }
++    void set_level_machines(const std::vector<LevelScript*>* machines) {
++        level_ = machines;
++        invalidate_level_queries();
++    }
++    static void invalidate_level_queries();
++    static uint64_t level_query_revision();
+     /// PORT: zeroes the process-wide near-unit list timer (`CLevel::update`'s function static);
+     /// only tests call it.
+     static void reset_near_list_timer();
+@@ -486,6 +491,10 @@
+ 
+     /// Whether `id` is one of this machine's characters.
+     bool has_character(int64_t id) const { return character(id) != nullptr; }
++    void append_character_owners(std::unordered_map<int64_t, std::vector<size_t>>& out,
++                                 size_t machine) const {
++        for (const auto& entry : characters_) out[entry.first].push_back(machine);
++    }
+ 
+     /// `CCharacter::approachAI`, the reached unit's half: it
+     /// targets the player and stops where it stands (`stopPathing` inlined).
+@@ -846,7 +855,12 @@
+ 
+     /// `CGameClient::getIsPaused`, the modal-menu half
+     /// (the cinematic menu is modal: `CGameUI::create`).
+-    void set_modal_open(bool open) { modal_open_ = open; }
++    void set_modal_open(bool open) {
++        if (modal_open_ != open) {
++            modal_open_ = open;
++            invalidate_level_queries();
++        }
++    }
+ 
+     /// Set every monster the level placed on its idle AI.
+     size_t arm_hostiles();
+@@ -1987,6 +2001,9 @@
+     UnitRef blow_attacker(int64_t attacker, LevelScript* attacker_machine);
+     /// The level's list (`set_level_machines`), or this machine alone.
+     MachineWalk level_machines() const;
++    struct QuerySnapshot;
++    const QuerySnapshot& snapshot() const;
++    std::vector<LevelScript*> pet_machines() const;
+     /// Stands in for the list when there is none; refreshed on every call, as a
+     /// machine is moved into place after it is made.
+     mutable std::vector<LevelScript*> alone_;
+--- a/src/core/world_skill_events.cpp
++++ b/src/core/world_skill_events.cpp
+@@ -324,6 +324,7 @@
+         machine.script.release_sound_nodes();
+         // Nothing addresses its nodes again; what they hold goes with its holder lists.
+         machine.nodes.clear();
++        tl::core::LevelScript::invalidate_level_queries();
+         level_machines.erase(
+             std::remove(level_machines.begin(), level_machines.end(), &machine.script),
+             level_machines.end());
+--- a/src/core/world_level.cpp
++++ b/src/core/world_level.cpp
+@@ -1115,6 +1115,7 @@
+         machines_memo.reset();
+         node_sink = &nested_scripts.back().nodes;
+         level_machines.push_back(&nested_scripts.back().script);
++        tl::core::LevelScript::invalidate_level_queries();
+         // Wired before the file's objects are made: its Monsters' units are made with it as
+         // their nodes are (below).
+         nested_scripts.back().script.set_units(&unit_book);
+@@ -2013,7 +2014,20 @@
+             if (n.type == tl::formats::cmp_type::kGroup) group_ids.insert(n.id);
+         }
+ 
+-        const std::vector<std::pair<int64_t, Ogre::SceneNode*>> leaves(sink.begin(), sink.end());
++        // Spell layouts share the floor's mesh index. Previously each bolt,
++        // trail or impact copied all those meshes even if it had no groups.
++        // Only IDs in parent_of can take a step in the walk below. Visit the
++        // smaller index in key order and take a snapshot before adding aliases.
++        std::vector<std::pair<int64_t, Ogre::SceneNode*>> leaves;
++        if (!group_ids.empty()) {
++            if (parent_of.size() < sink.size() / 4) {
++                for (const auto& node : parent_of) {
++                    if (node.second == -1) continue;
++                    const auto r = sink.equal_range(node.first);
++                    leaves.insert(leaves.end(), r.first, r.second);
++                }
++            } else leaves.assign(sink.begin(), sink.end());
++        }
+         size_t group_entries = 0;
+         for (const auto& leaf : leaves) {
+             int64_t at = leaf.first;
+--- a/src/core/script.cpp
++++ b/src/core/script.cpp
+@@ -1,4 +1,6 @@
+ #include "core/script.h"
++#include <atomic>
++#include <cstring>
+ 
+ #include "core/item_drop.h"
+ 
+@@ -34,6 +36,54 @@
+ #endif
+ 
+ namespace tl::core {
++// Per-level order matters. Record the machines with listeners and pets in that
++// order, keeping mutable listener and pet contents live. Camera position is
++// mutable even when control does not change, so cache only its owner.
++struct LevelScript::QuerySnapshot {
++    const void* level = nullptr;
++    uint64_t revision = 0;
++    size_t count = 0;
++    bool paused = false;
++    bool enabled = true;
++    LevelScript* camera = nullptr;
++    std::vector<LevelScript*> listeners, pets;
++};
++namespace {
++std::atomic<uint64_t> query_revision{1};
++}
++void LevelScript::invalidate_level_queries() {
++    query_revision.fetch_add(1, std::memory_order_relaxed);
++}
++const LevelScript::QuerySnapshot& LevelScript::snapshot() const {
++    static thread_local QuerySnapshot q;
++    auto rev = query_revision.load(std::memory_order_relaxed);
++    if (level_ && !level_->empty() && q.level == level_ &&
++        q.revision == rev && q.count == level_->size()) return q;
++    q.level = level_;
++    q.count = level_ ? level_->size() : 0;
++    q.revision = rev;
++    q.paused = false;
++    q.enabled = true;
++    q.camera = nullptr;
++    q.listeners.clear();
++    q.pets.clear();
++    for (LevelScript* m : level_machines()) {
++        if (m->dialog_open() || m->modal_open_) q.paused = true;
++        if (!m->player_enabled_) q.enabled = false;
++        if (m->camera_holder_ && !q.camera) q.camera = m;
++        if (!m->character_listeners_.empty() || !m->character_listener_removals_.empty())
++            q.listeners.push_back(m);
++        if (!m->mastered_.empty()) q.pets.push_back(m);
++    }
++    return q;
++}
++uint64_t LevelScript::level_query_revision() {
++    return query_revision.load(std::memory_order_relaxed);
++}
++// Return a copy. The avoidance walk may recurse into a different snapshot.
++std::vector<LevelScript*> LevelScript::pet_machines() const {
++    return snapshot().pets;
++}
+ namespace {
+ 
+ namespace type = tl::formats::cmp_type;
+@@ -157,7 +207,17 @@
+     // The candidate through the inverse of the looker's transform
+     // (`Matrix4::inverse`); the distance in the x-z plane in
+     // one `fmadds`, the console's `atan2(x, z)` rounded and in degrees.
+-    const Vec3 local = matrix_transform(matrix_inverse(object_transform(turn, from)), at);
++    // A single search tests many positions with exactly the same observer.
++    struct Basis { OgreQuaternion q{}; Vec3 origin{}; OgreMatrix4 inverse{}; bool valid=false; };
++    static thread_local Basis last;
++    if (!last.valid || std::memcmp(&last.q, &turn, sizeof(turn)) != 0 ||
++        std::memcmp(&last.origin, &from, sizeof(from)) != 0) {
++        last.q = turn;
++        last.origin = from;
++        last.inverse = matrix_inverse(object_transform(turn, from));
++        last.valid = true;
++    }
++    const Vec3 local = matrix_transform(last.inverse, at);
+     const float d = std::sqrt(std::fma(local.x, local.x, local.z * local.z));
+     // Each test as its branch goes (`ble`, `bge` are taken on a NaN).
+     if (!(d > motion_radius)) return true;
+@@ -230,6 +290,7 @@
+     character_listener_removals_.clear();
+     outbox_.clear();
+     floaty_ = FloatyLine{};
++    invalidate_level_queries();
+     showing_ = false;
+     camera_holder_ = 0;
+     logic_live_ = true;
+@@ -3440,6 +3501,7 @@
+     }
+     // The level's one list takes it at the front; the stamp keeps that order across machines.
+     static uint64_t stamp = 0;
++    invalidate_level_queries();
+     character_listeners_.insert(character_listeners_.begin(), id);
+     character_listener_stamps_.insert(character_listener_stamps_.begin(), ++stamp);
+ }
+@@ -3473,7 +3535,7 @@
+ // machine flushed first, then the listeners newest first by the stamp each was added with.
+ std::vector<std::pair<LevelScript*, int64_t>> LevelScript::level_character_listeners() {
+     std::vector<std::tuple<uint64_t, LevelScript*, int64_t>> all;
+-    for (LevelScript* machine : level_machines()) {
++    for (LevelScript* machine : snapshot().listeners) {
+         machine->flush_character_update_listeners();
+         for (size_t i = 0; i < machine->character_listeners_.size(); ++i) {
+             all.emplace_back(machine->character_listener_stamps_[i], machine,
+@@ -3907,6 +3969,7 @@
+ 
+     // The player: disabled, pathing stopped, AI state 0x2c.
+     set_player_enabled(false, out);
++    invalidate_level_queries();
+     camera_holder_ = o.id;
+ 
+     ScriptEvent e;
+@@ -3935,6 +3998,7 @@
+     set_player_enabled(true, out);
+     camera_look_at_ = player_at_;
+     if (camera_holder_ == o.id || camera_holder_ != 0) {
++        invalidate_level_queries();
+         camera_holder_ = 0;
+         ScriptEvent e;
+         e.action = ScriptAction::CameraOff;
+@@ -3998,6 +4062,7 @@
+ // one character, whichever room's node asks.
+ void LevelScript::set_player_enabled(bool on, std::vector<ScriptEvent>& out) {
+     for (LevelScript* machine : level_machines()) machine->player_enabled_ = on;
++    invalidate_level_queries();
+     player_enabled_ = on;
+     ScriptEvent e;
+     e.action = ScriptAction::PlayerEnabled;
+@@ -4111,6 +4176,7 @@
+         out.push_back(e);
+     }
+     dialogs_.clear();
++    invalidate_level_queries();
+     showing_ = false;
+     clear_floaty(out);
+ }
+@@ -4972,18 +5038,12 @@
+ 
+ // PORT: whether any machine of the level holds a dialog or a modal open.
+ bool LevelScript::level_paused() const {
+-    for (const LevelScript* machine : level_machines()) {
+-        if (machine->dialog_open() || machine->modal_open_) return true;
+-    }
+-    return modal_open_;
++    return modal_open_ || snapshot().paused;
+ }
+ 
+ // PORT: whether every machine of the level lets the player act.
+ bool LevelScript::level_player_enabled() const {
+-    for (const LevelScript* machine : level_machines()) {
+-        if (!machine->player_enabled_) return false;
+-    }
+-    return true;
++    return snapshot().enabled;
+ }
+ 
+ // `CGameUI::getUIIsInCinematic` over the whole level: a
+@@ -5001,18 +5061,13 @@
+ 
+ // PORT: whether any machine of the level holds the camera.
+ bool LevelScript::level_camera_taken() const {
+-    for (const LevelScript* machine : level_machines()) {
+-        if (machine->camera_holder_ != 0) return true;
+-    }
+-    return false;
++    return snapshot().camera != nullptr;
+ }
+ 
+ // PORT: where the level's camera looks, for the near list.
+ Vec3 LevelScript::level_camera_look_at() const {
+-    for (const LevelScript* machine : level_machines()) {
+-        if (machine->camera_holder_ != 0) return machine->camera_look_at_;
+-    }
+-    return camera_look_at_;
++    const auto* owner = snapshot().camera;
++    return owner ? owner->camera_look_at_ : camera_look_at_;
+ }
+ 
+ bool LevelScript::update_paused_speaker(const std::string& unit, float frame_delta,
+@@ -5273,6 +5328,7 @@
+ // PORT: the first queued dialog handed to the renderer, its menu unit held.
+ void LevelScript::show_front_dialog(std::vector<ScriptEvent>& out) {
+     if (showing_ || dialogs_.empty()) return;
++    invalidate_level_queries();
+     showing_ = true;
+     const PendingDialog& pending = dialogs_.front();
+     hold_menu_unit(pending.menu_unit);
+@@ -5362,6 +5418,7 @@
+     if (dialogs_.empty() || !showing_) return;
+     const PendingDialog done = dialogs_.front();
+     dialogs_.erase(dialogs_.begin());
++    invalidate_level_queries();
+     showing_ = false;
+ 
+     ScriptEvent e;
+--- a/src/core/script_units.cpp
++++ b/src/core/script_units.cpp
+@@ -1065,7 +1065,7 @@
+     if (self != nullptr && !self->visible && !self->enabled) return;
+     if (!c.on_grid) {
+         // The console's list (`+0x5ac`) with its dead dropped.
+-        for (LevelScript* machine : level_machines()) {
++        for (LevelScript* machine : pet_machines()) {
+             for (int64_t id : machine->pets_of(this, c.node)) {
+                 Character* pet = machine->character(id);
+                 if (pet != nullptr && pet->grid_with_master) machine->avoidance_add(*pet);
+@@ -1087,7 +1087,7 @@
+ void LevelScript::avoidance_remove(Character& c) {
+     if (passability_ == nullptr || !passability_->ready()) return;
+     if (c.on_grid) {
+-        for (LevelScript* machine : level_machines()) {
++        for (LevelScript* machine : pet_machines()) {
+             for (int64_t id : machine->pets_of(this, c.node)) {
+                 Character* pet = machine->character(id);
+                 if (pet == nullptr) continue;
+@@ -1649,6 +1649,14 @@
+     };
+     thread_local Memo memo;
+     const uint64_t epoch = wpc_r4_near_epoch().load(std::memory_order_relaxed);
++    static thread_local const void* last_level = nullptr;
++    static thread_local uint64_t last_revision = 0;
++    const uint64_t revision = level_query_revision();
++    if (level_ && !level_->empty() && last_level == level_ &&
++        last_revision == revision && memo.valid && memo.epoch == epoch &&
++        level_->size() == memo.machines.size() && !wpc_r4_check()) return NearList(memo.list);
++    last_level = level_;
++    last_revision = revision;
+     bool same = memo.valid && memo.epoch == epoch;
+     size_t n = 0;
+     uint64_t player_stamp = std::numeric_limits<uint64_t>::max();
+@@ -1725,7 +1733,31 @@
+     float best = 9999.0f;
+     bool any = false;
+     const Character* self = character(o.id);
+-    for (const UnitRef& who : near_list_order()) {
++    // Resolve the order once per immutable near-list generation. Characters
++    // live in std::map nodes. Removal, insertion, reset, or machine changes
++    // replace the list before the next read. Never cache a position or AI state.
++#if defined(TL_PLATFORM_ARKOS)
++    const NearList order = near_list_order();
++    static thread_local NearList owners;
++    static thread_local std::vector<const Character*> table;
++    if (order.begin() != owners.begin()) {
++        owners = order;
++        table.clear();
++        for (const UnitRef& ref : order)
++            table.push_back(ref.machine ? ref.machine->character(ref.node) : nullptr);
++    }
++    size_t slot = 0;
++#else
++    const auto order = near_list_order();
++#endif
++    const float reach = std::max(motion, sight) + 0.25f;
++    const bool radial = !frame.along && motion >= 0.0f && sight >= 0.0f;
++    for (const UnitRef& who : order) {
++#if defined(TL_PLATFORM_ARKOS)
++        const Character* candidate = table[slot++];
++#else
++        const Character* candidate = who.machine ? who.machine->character(who.node) : nullptr;
++#endif
+         Vec3 at;
+         if (who.machine == nullptr) {
+             // The player: alive, enabled, `GOOD`.
+@@ -1738,9 +1770,14 @@
+             at = {player_at_.x, player_at_.y + player_radius_, player_at_.z};
+         } else {
+             LevelScript& m = *who.machine;
++            const Character* them = candidate;
++            if (!them || !them->active) continue;
++            // A horizontal yaw preserves xz distance. The margin covers
++            // rounding in the original transform. Keep the exact test below.
++            if (radial && (std::abs(them->motion.position.x-frame.at.x) > reach ||
++                           std::abs(them->motion.position.z-frame.at.z) > reach)) continue;
+             const Object* other = m.find(who.node);
+-            const Character* them = m.character(who.node);
+-            if (other == nullptr || them == nullptr) continue;
++            if (!other) continue;
+             const bool dead = other->ai == ai_state::kDying || other->ai == ai_state::kDead ||
+                               m.dead_.count(other->id) != 0;
+             if (dead && !corpses) continue;
+@@ -4044,7 +4081,10 @@
+     // the caller), then unless dying, dead, in town or near death, AI idle and no target.
+     c->has_master = true;
+     if (std::find(mastered_.begin(), mastered_.end(), id) == mastered_.end())
++    {
++        if (mastered_.empty()) invalidate_level_queries();
+         mastered_.push_back(id);
++    }
+     c->listed_pet = true;
+     // `addPet`'s `+0x538` bit: whether the pet is on the avoidance map now.
+     c->grid_with_master = c->on_grid;
+--- a/src/render/renderer_particle_lists.cpp
++++ b/src/render/renderer_particle_lists.cpp
+@@ -370,9 +370,23 @@
+ 
+ // PORT: drawing, no node map keeps a placed node once it is gone (`node_sink`).
+ void Renderer::Impl::forget_particle_nodes(const std::set<const Ogre::SceneNode*>& going) {
+-    const auto forget = [&going](NodeMap& nodes) {
++    // Most transient effects are already detached by park_placements().
++    // Consult the level's reverse membership before walking every room.
++    const bool pure = std::none_of(going.begin(), going.end(),
++        [this](const Ogre::SceneNode* n) { return tl_script_meshes.count(n) != 0; });
++#if defined(TL_PLATFORM_ARKOS)
++    if (pure && !wpc_r6_check()) return;
++#else
++    if (pure) return;
++#endif
++    const auto forget = [&going, pure](NodeMap& nodes) {
+         for (auto it = nodes.begin(); it != nodes.end();) {
+-            it = going.count(it->second) != 0 ? nodes.erase(it) : std::next(it);
++            if (going.count(it->second)) {
++#if defined(TL_PLATFORM_ARKOS)
++                if (pure) TL_LOG_ERROR("particle holder indexed as a mesh");
++#endif
++                it = nodes.erase(it);
++            } else ++it;
+         }
+     };
+     forget(scripted_nodes);
+@@ -382,6 +396,7 @@
+ }
+ 
+ void Renderer::Impl::destroy_particle_holders(std::vector<Ogre::SceneNode*>& holders) {
++    tl_placement_dirty = true;
+     // One pass over the systems and the node maps for the whole list.
+     std::set<const Ogre::SceneNode*> going;
+     for (Ogre::SceneNode* holder : holders) {
+--- a/src/render/renderer_level.cpp
++++ b/src/render/renderer_level.cpp
+@@ -73,6 +73,7 @@
+             light_map_quad(1.0f, map.mask_material, static_cast<Ogre::uint8>(kLightMapGroupLast));
+         map.light_mask->setVisibilityFlags(kVisibilityLightMap);
+         map.quad_node = scene->createSceneNode();
++        map.quad_node->setSubtreeVisibilityFlags(kVisibilityLightMap);
+         map.quad_node->attachObject(map.light_quad.get());
+         map.quad_node->attachObject(map.light_mask.get());
+ 
+@@ -421,14 +422,24 @@
+     }
+     if (mode == 0) return;
+     const bool odd = (++s.frame & 1u) != 0;
+-    const bool draw_light = s.fresh || mode == 2 || odd;
++    static const bool adapt = !std::getenv("TL_SHADOW_HALF");
++    const bool crowded = mode == 1 && !s.wpd_explicit && adapt && tl::core::wpd_r4_level() >= 1;
++    // Alternate lights and shadows, reuse both on every third stationary frame.
++    // When moving, keep the usual cadence. Never slide a cached map.
++    bool still = false;
++    if (!s.fresh && crowded && light_map.camera_node) {
++        const auto& at = light_map.camera_node->getPosition();
++        still = at.squaredDistance(s.light_at) < 0.04f;
++    }
++    const bool draw_light = s.fresh || mode == 2 || (still ? s.frame % 3u == 1u : odd);
+     // PORT (ArkOS, wqh): the shadow map every frame unless TL_SHADOW_HALF=1 or mode 2; a held
+     // shadow projector shows a moving caster's shadow one frame late every other frame.
+     static const bool shadow_half = [] {
+         const char* v = std::getenv("TL_SHADOW_HALF");
+         return v != nullptr && *v != '\0' && !(v[0] == '0' && v[1] == '\0');
+     }();
+-    const bool draw_shadow = s.fresh || !odd || (mode == 1 && !shadow_half);
++    const bool pressure = crowded;
++    const bool draw_shadow = s.fresh || (still ? s.frame % 3u == 0u : !odd) || (mode == 1 && !shadow_half && !pressure);
+     s.fresh = false;
+     if (Ogre::RenderTarget* target = light_map_target();
+         target != nullptr && light_map.camera_node != nullptr) {
+@@ -505,6 +516,7 @@
+                                         static_cast<Ogre::uint8>(kShadowFadeGroup));
+         map.background->setVisibilityFlags(kVisibilityShadowMap);
+         map.quad_node = scene->createSceneNode();
++        map.quad_node->setSubtreeVisibilityFlags(kVisibilityShadowMap);
+         map.quad_node->attachObject(map.background.get());
+ 
+         map.listener = std::make_unique<ShadowMapTarget>(scene, map.quad_node, &g_view_renderables,
+--- a/src/render/renderer_impl.h
++++ b/src/render/renderer_impl.h
+@@ -704,6 +704,10 @@
+     Ogre::SceneNode* level_particle_node = nullptr;
+     /// The holders of the systems only the view draws (`hold_particle_with_the_world`).
+     Ogre::SceneNode* particle_holder_node = nullptr;
++    // Conservative reverse membership. Group aliases only point at an
++    // already registered mesh. A recycled address can only trigger a scan.
++    std::set<const Ogre::SceneNode*> tl_script_meshes;
++    bool tl_placement_dirty = true;
+     void hold_particle_with_the_world(const ParticleSystem& system);
+ 
+     /// Everything a layout placed, for the ground query below.
+@@ -3236,7 +3240,7 @@
+ 
+     void postRenderTargetUpdate(const Ogre::RenderTargetEvent&) override {
+         scene_->getRenderQueue()->setRenderableListener(view_);
+-        if (Ogre::SceneNode* parent = quads_->getParentSceneNode()) parent->removeChild(quads_);
++        // The light-only subtree remains until destroy_light_map().
+     }
+ 
+ private:
+@@ -3358,7 +3362,7 @@
+ 
+     void postRenderTargetUpdate(const Ogre::RenderTargetEvent&) override {
+         scene_->getRenderQueue()->setRenderableListener(view_);
+-        if (Ogre::SceneNode* parent = quad_->getParentSceneNode()) parent->removeChild(quad_);
++        // The shadow-only subtree remains until destroy_shadow_map().
+     }
+ 
+ private:
+--- a/src/render/renderer.cpp
++++ b/src/render/renderer.cpp
+@@ -3337,6 +3337,7 @@
+         // Into the nested layout's own map when one is being placed; see
+         // NestedScript. Its ids are its file's, and another instance of the
+         // same file uses the very same ones.
++        tl_script_meshes.insert(node);
+         (node_sink != nullptr ? *node_sink : scripted_nodes).emplace(placement.node_id, node);
+     }
+     return entity;
+--- a/src/render/renderer_effects.cpp
++++ b/src/render/renderer_effects.cpp
+@@ -267,11 +267,8 @@
+             if (!unit_types.isa(type, ut::kInteractiveCharacter)) return;
+         }
+         // The ray has both ends lifted, over the floor rather than along it.
+-        tl::core::CollisionHit hit;
+-        candidate.in_sight =
+-            collision.empty() ||
+-            !collision.ray_collision(tl::core::Vec3{from.x, from.y + sight, from.z},
+-                                     tl::core::Vec3{where.x, where.y + sight, where.z}, true, hit);
++        // Select first. Only a candidate that can win needs the exact ray.
++        candidate.in_sight = true;
+         candidate.id = identities.size();
+         candidates.push_back(candidate);
+         identities.push_back(
+@@ -287,10 +284,13 @@
+     if (candidates.empty()) return false;
+ 
+     std::uint64_t chosen = 0;
++    const auto clear_ray = [&](const tl::core::TargetCandidate& winner) {
++        tl::core::CollisionHit hit;
++        return collision.empty() || !collision.ray_collision(
++                {from.x, from.y+sight, from.z}, {winner.x, winner.y+sight, winner.z}, true, hit);
++    };
+     if (!tl::core::select_target(candidates.data(), candidates.size(), from.x, from.z,
+-                                 player.facing(), range, &chosen)) {
+-        return false;
+-    }
++                                 player.facing(), range, &chosen, clear_ray)) return false;
+     const Identity& picked = identities[static_cast<std::size_t>(chosen)];
+     unit = *picked.name;
+     hostile = picked.hostile;
+@@ -1192,7 +1192,8 @@
+ 
+ void Renderer::Impl::forget_dead_cparticles() {
+     // A placement leaves no trace of its own going: its systems do.
+-    if (placed_particles.size() < 256) return;
++    if (placed_particles.size() < 256 || !tl_placement_dirty) return;
++    tl_placement_dirty = false;
+     // Sorted and kept between frames: a set made each frame was a node per system.
+     std::vector<uint32_t>& live = live_cparticles;
+     live.clear();
+--- a/src/core/targeting.h
++++ b/src/core/targeting.h
+@@ -5,6 +5,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <functional>
+ 
+ namespace tl::core {
+ 
+@@ -68,6 +69,7 @@
+ /// beyond `kTargetTouchRadius`); pass two, only if it found nothing, anything within
+ /// `kTargetFallbackRadius`. Hostile beats harmless, then the nearest.
+ bool select_target(const TargetCandidate* candidates, std::size_t count, float player_x,
+-                   float player_z, float facing, float range, std::uint64_t* out_id);
++                   float player_z, float facing, float range, std::uint64_t* out_id,
++                   const std::function<bool(const TargetCandidate&)>& clear_ray = {});
+ 
+ }  // namespace tl::core
+--- a/src/core/targeting.cpp
++++ b/src/core/targeting.cpp
+@@ -54,7 +54,8 @@
+ 
+ // CGameClient's target pick.
+ bool select_target(const TargetCandidate* candidates, std::size_t count, float player_x,
+-                   float player_z, float facing, float range, std::uint64_t* out_id) {
++                   float player_z, float facing, float range, std::uint64_t* out_id,
++                   const std::function<bool(const TargetCandidate&)>& clear_ray) {
+     bool have_best = false;
+     bool best_hostile = false;
+     float best_distance = 9999.0f;  // the original's own initial values
+@@ -82,6 +83,8 @@
+ 
+         if (prefer(best_hostile, best_distance, best_degrees, c.hostile, local.distance,
+                    local.degrees, true)) {
++            // Preserve ordered hysteresis, standing targets and the fallback pass.
++            if (clear_ray && local.distance > kTargetTouchRadius && !clear_ray(c)) continue;
+             have_best = true;
+             best_hostile = c.hostile;
+             best_distance = local.distance;
+--- a/src/core/world_state.h
++++ b/src/core/world_state.h
+@@ -1369,6 +1369,10 @@
+     /// The level's list of characters (`CLevel +0x98`) as their machines: the level's own,
+     /// then each room's in placing order (`LevelScript::set_level_machines`).
+     std::vector<tl::core::LevelScript*> level_machines{&script};
++    mutable uint64_t tl_owner_epoch = ~uint64_t(0);
++    mutable size_t tl_owner_count = 0;
++    mutable std::unordered_map<int64_t, std::vector<size_t>> tl_owner_index;
++    const std::vector<size_t>& nested_character_owners(int64_t node) const;
+ 
+     /// A `Particle` spawner's layouts (`CUnitSpawner +0x1d0`), by spawner and index.
+     std::map<int64_t, std::map<uint32_t, std::vector<Ogre::SceneNode*>>> spawner_particles;
+--- a/src/core/world_world.cpp
++++ b/src/core/world_world.cpp
+@@ -6,7 +6,27 @@
+ #include <cmath>
+ #include <cstring>
+ 
++#include "core/wpc_r4_switch.h"
+ namespace tl::core {
++const std::vector<size_t>& WorldState::nested_character_owners(int64_t node) const {
++    // Reuse the near-list generation. It advances on character creation,
++    // removal and reset. Store indices, never pointers to transient characters.
++    const uint64_t epoch = wpc_r4_near_epoch().load(std::memory_order_relaxed);
++#if defined(TL_PLATFORM_ARKOS)
++    if (tl_owner_epoch != epoch || tl_owner_count != nested_scripts.size())
++#endif
++    {
++        tl_owner_index.clear();
++        for (size_t i = 0; i < nested_scripts.size(); ++i)
++            nested_scripts[i].script.append_character_owners(tl_owner_index, i);
++        tl_owner_epoch = epoch;
++        tl_owner_count = nested_scripts.size();
++    }
++    static const std::vector<size_t> empty;
++    const auto it = tl_owner_index.find(node);
++    return it == tl_owner_index.end() ? empty : it->second;
++}
++
+ 
+ void World::configure_unit_ranges(tl::core::LevelScript& machine) {
+     machine.set_unit_active_range(level_unit_active_range);
+@@ -112,11 +132,9 @@
+ 
+ // PORT: which of the port's machines holds a unit (the level's own or a nested layout's).
+ tl::core::LevelScript* World::script_owning(int64_t node) {
+-    float hp = 0.0f;
+-    float max = 0.0f;
+-    if (script.unit_health(node, hp, max)) return &script;
+-    for (NestedScript& machine : nested_scripts) {
+-        if (machine.script.unit_health(node, hp, max)) return &machine.script;
++    if (script.has_character(node)) return &script;
++    for (size_t i : nested_character_owners(node)) {
++        if (nested_scripts[i].script.has_character(node)) return &nested_scripts[i].script;
+     }
+     return nullptr;
+ }
+@@ -126,8 +144,8 @@
+                                                 const tl::core::UnitStats& stats) const {
+     if (node != 0) {
+         if (const auto side = script.unit_side(node)) return *side;
+-        for (const NestedScript& machine : nested_scripts) {
+-            if (const auto side = machine.script.unit_side(node)) return *side;
++        for (size_t i : nested_character_owners(node)) {
++            if (const auto side = nested_scripts[i].script.unit_side(node)) return *side;
+         }
+     }
+     return stats.alignment;
+@@ -137,8 +155,8 @@
+ bool World::node_is_player_pet(int64_t node) const {
+     if (node == 0) return false;
+     if (script.unit_is_player_pet(node)) return true;
+-    for (const NestedScript& machine : nested_scripts) {
+-        if (machine.script.unit_is_player_pet(node)) return true;
++    for (size_t i : nested_character_owners(node)) {
++        if (nested_scripts[i].script.unit_is_player_pet(node)) return true;
+     }
+     return false;
+ }
+--- a/src/core/world_player.cpp
++++ b/src/core/world_player.cpp
+@@ -128,8 +128,8 @@
+ 
+ bool World::node_targetable(int64_t node, const Ogre::SceneNode* where) const {
+     if (node == 0) return true;
+-    for (const NestedScript& machine : nested_scripts) {
+-        if (!machine.script.has_character(node)) continue;
++    for (size_t index : nested_character_owners(node)) {
++        const NestedScript& machine = nested_scripts[index];
+         const auto range = machine.nodes.equal_range(node);
+         for (auto n = range.first; n != range.second; ++n) {
+             // A mimic lying in wait is nobody's target
+--- a/src/render/renderer_diagnostics.cpp
++++ b/src/render/renderer_diagnostics.cpp
+@@ -183,6 +183,7 @@
+         for (const auto& owned : warm_self->spawned)
+             for (const auto& unit : owned.second)
+                 if (unit.entity != nullptr) monsters.insert(unit.entity);
++        Ogre::GpuProgram *fade_v = nullptr, *fade_f = nullptr;
+         const size_t made0 = seen.size();
+         for (const auto& entry : scene->getMovableObjects("Entity")) {
+             auto* entity = static_cast<Ogre::Entity*>(entry.second);
+@@ -224,6 +225,23 @@
+                     seen.size() - made0);
+         // Whatever the variants asked of OGRE above (gpu_skin()) is dropped too: the first frame
+         // decides from the shaders it draws with, as a level without the warm-up does.
++        // On the RG353V this pair first links as the Tomb fight fades
++        // scenery. Identify the two already resident RTSS programs by their
++        // generated names. A different shader revision just skips the hint.
++        if (variants && level_depth > 0) {
++            for (const auto& item : pairs) {
++                if (item.first->getName()=="8cfae2bd6064811b63fee9ee7e8aba56_VS") fade_v=item.first;
++                if (item.second->getName()=="b834b3665782dfd2562b839041d738c8_FS") fade_f=item.second;
++            }
++            if (fade_v && fade_f && !pairs.count({fade_v, fade_f})) {
++                try {
++                    ogre_tl_warm_link(fade_v, fade_f);
++                    TL_LOG_INFO("prelinked scenery fade");
++                } catch (const std::exception& e) {
++                    TL_LOG_WARN("scenery fade warm-up: %s", e.what());
++                }
++            }
++        }
+         if (variants && settle) tl_wqc_settle_skinning(scene, false);
+         materials.setActiveScheme(old_scheme);
+         // The game's lazy tables, read on first use: the first kill of a session built the
+--- a/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
++++ b/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
+@@ -27,6 +27,8 @@
+ */
+ #include "OgreStableHeaders.h"
+ #include "OgreRenderQueueSortingGrouping.h"
++#include "OgreTechnique.h"
++#include "OgreMaterial.h"
+ #include <algorithm>
+ #include <unordered_map>
+ 
+@@ -443,6 +445,7 @@
+     {
+         PassGroupRenderableMap::iterator i;
+ 
++        if (mGrouped.empty()) return;
+         i = mGrouped.find(p);
+         if (i != mGrouped.end())
+         {
+@@ -494,6 +497,34 @@
+                     mSortedDescending.begin(), mSortedDescending.end(), 
+                     DistanceSortDescendingLess(cam));
+             }
++#if defined(OGRE_EGL_ARKOS)
++            // One + one glow passes do not write depth. Group identical passes
++            // only within an uninterrupted run of these particles. All layers
++            // remain, including repeated ones. Smoke and walls are barriers.
++            static const bool group = !std::getenv("TL_KEEP_FX_ORDER");
++            if (group && mSortedDescending.size() >= 6)
++            {
++                auto additive = [](const RenderablePass& r) {
++                    Pass* p = r.pass;
++                    return !p->getDepthWriteEnabled() &&
++                           p->getSourceBlendFactor() == SBF_ONE &&
++                           p->getDestBlendFactor() == SBF_ONE &&
++                           p->getSceneBlendingOperation() == SBO_ADD &&
++                           p->getParent()->getParent()->getName().compare(0,6,"tl/pu/")==0;
++                };
++                auto first = mSortedDescending.begin(), end = mSortedDescending.end();
++                while (first != end)
++                {
++                    auto last = std::find_if_not(first, end, additive);
++                    if (last - first >= 4)
++                        std::sort(first, last, [](const RenderablePass& a, const RenderablePass& b) {
++                            return std::less<Pass*>()(a.pass, b.pass);
++                        });
++                    if (last == end) break;
++                    first = last + 1;
++                }
++            }
++#endif
+         }
+         else if (mOrganisationMode & OM_PASS_GROUP)
+         {
+--- a/src/render/particle_universe.cpp
++++ b/src/render/particle_universe.cpp
+@@ -159,7 +159,7 @@
+     static const bool on = [] {
+         const bool enabled = wpd_r2_enabled("sweep");
+         TL_LOG_INFO("wpd sweep: idle-particle sweep %s",
+-                    enabled ? "every 4th frame, at once after a jump (TL_WPD_OFF=sweep: every frame)"
++                    enabled ? "every 4th (still: 8th) frame, at once after a jump (TL_WPD_OFF=sweep: every frame)"
+                             : "every frame (TL_WPD_OFF)");
+         return enabled;
+     }();
+@@ -169,7 +169,11 @@
+     static Ogre::Vector3 last = Ogre::Vector3::ZERO;
+     ++since;
+     const bool jump = first || position.squaredDistance(last) > kSweepJump * kSweepJump;
+-    const bool due = jump || since >= kSweepEvery;
++    // Stationary focus cannot bring a distant emitter near. Continue
++    // checking moved emitters at least every eight frames, and sweep
++    // immediately after teleports. Keep the usual cadence during travel.
++    const unsigned interval = position.squaredDistance(last) < 0.001f ? 8u : kSweepEvery;
++    const bool due = jump || since >= interval;
+     if (wpd_r2_check()) {
+         static unsigned long runs = 0;
+         static unsigned long forced = 0;
+@@ -199,7 +203,7 @@
+ #if defined(TL_PLATFORM_ARKOS)
+     // `CGameClient::updateIngame` runs this every frame before the scene renders: off-screen
+     // ambient systems stop (or resume) being stepped here (particle_wrappers.h).
+-    // wpd sweep: every 4th frame, or at once after a jump (idle_sweep_due()).
++    // wpd sweep: every 4th frame (8th still), or at once after a jump (idle_sweep_due()).
+     if (idle_sweep_due(position)) sweep_idle_torchlight_particles();
+ #endif
+ }

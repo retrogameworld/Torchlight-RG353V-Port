@@ -14,16 +14,16 @@ mods_menu=0
 second_screen=0
 # fps: 1 shows the frame-rate counter from the start (L3 shows and hides it in the game).
 fps=0
-# Smooth mode (the 30 fps lock): 3D at 80% with its own 4x MSAA, the HUD at full 640x480.
+# Variable FPS (60 Hz ceiling), 3D at 80% with scene MSAA off, the HUD at full 640x480.
 render_scale=0.8
-scene_msaa=4
-frame_lock=30
+scene_msaa=0
+frame_lock=60
 fps_limit=0
 map_res=256
 particles=0.6
 logs=0
-# The CPU limit while the game runs, in MHz (1800 keeps it below the heat throttling; 1992 is the top).
+# The CPU limit while the game runs, in MHz (thermal limits still apply).
 cpu_max=1800
-# The window surface without MSAA: the 3D world keeps its own (scene_msaa); the HUD looks the same and the
+# The window surface without MSAA: scene_msaa independently controls the 3D world; the HUD looks the same and the
 # minimap pass costs a quarter of the GPU time.
 msaa=0

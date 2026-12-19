@@ -3,7 +3,7 @@
 **Torchlight** (Runic Games, 2009) as it was on the **Xbox 360**, on the **Anbernic RG353V** (ArkOS), as a
 PortMaster-style port: unzip it into your ports folder, copy in your own game files, and it shows up under
 **Ports**, with the console's controls and interface on the built-in pad, the RG353V's own button letters, and a
-steady 30 fps.
+variable frame rate up to 60 fps.
 
 ![Torchlight on the RG353V](docs/Torchlight.png)
 
@@ -22,30 +22,37 @@ well, on ArkOS on the RG353V's small ARM CPU and OpenGL ES GPU. All the credit f
 **No game files are or will be included.** You need your own copy of **Torchlight for the Xbox 360** (Xbox Live
 Arcade), from a dump of your console: drop it in, and the port takes the game's files out of it by itself.
 
-## What's new in v1.0.2 (2026-12-10)
-- **The right button letters** on every prompt (the game's A is the RG353V's A): v1.0.0-v1.0.1 drew them by the
-  Xbox pad's places. Existing installs are put right on the first start. **Y** deletes a hero on Load Character.
-- **The hero no longer turns invisible**, **fewer stutters** in fights and on loot and gold, **the pet no longer
-  shakes**, **no repeating flash** in town, **the intro story's text at once**, and **menu sounds** (scroll, open,
-  close) in every menu. Details in [CHANGELOG.md](CHANGELOG.md).
+## What's new in v1.0.7 (2026-12-19)
+- The new frame rate limit is 60 fps. Short runs on the RG353V measured 49-56 fps in town and the first mine.
+  Two crowded combat tests averaged 32 and 36 fps. Heavy fights can still dip below 30 fps.
+- The GPU can skip more dungeon scenery outside the camera. The engine reuses enemy and skill data and
+  prepares common combat effects and entrance animations during loading.
+- The HUD stays at 640 x 480 and the world at 512 x 384. New installs turn off 4x scene anti-aliasing to save
+  GPU time. Thin edges can shimmer. Set `scene_msaa=4` if you prefer smoother edges.
 
-v1.0.1 (2026-12-09): install straight from your Xbox 360 dump (`ports/torchlight/xbox360/`).
+**Upgrading from v1.0.2 or earlier?** Hold **L1** while starting Torchlight with Wi-Fi on, or extract the
+release ZIP over your existing port. Your saves and `config.txt` are preserved. To use the new defaults,
+close the game, edit these two lines in `ports/torchlight/config.txt` and restart it.
 
-v1.0.0 (2026-12-09): the first release, Torchlight Rekindled of 2026-12-04 (`fc706d6`) for ArkOS, with everything
-in [Differences from Torchlight Rekindled](#differences-from-torchlight-rekindled), tested on the RG353V.
+```ini
+frame_lock=60
+scene_msaa=0
+```
+
+See the [performance tests](docs/PERF.md) and [earlier changes](CHANGELOG.md).
 
 ## Differences from Torchlight Rekindled
 
 | | Torchlight Rekindled | This port |
 |---|---|---|
 | Platform | Switch, Android, iOS, Windows, Linux PCs | ArkOS handhelds (aarch64, glibc 2.30), the screen through SDL2's KMSDRM and EGL, OpenGL ES |
-| Frame rate on the RG353V | (no ArkOS build) | a vblank-locked **30 fps**: each frame shown for two refreshes |
-| Picture | full resolution | the 3D world at 80% with its own 4x MSAA, the HUD and text sharp at 640 x 480 |
+| Frame rate on the RG353V | (no ArkOS build) | variable up to 60 fps, optional 30 fps cap |
+| Picture | full resolution | 512 x 384 world with optional anti-aliasing, HUD and text at 640 x 480 |
 | Screen shape | 16:9 | the interface fitted to the 4:3 640 x 480 screen |
 | Button pictures | Xbox's (A B X Y, LB RB LT RT) | the RG353V's: **A B X Y** in its colours (the same letters: PortMaster maps the pad by label), **L1 R1 L2 R2**; the RG353V drawn in How To Play |
 | Heavy fights | | a pile-up governor that trims particles, outlines and far animation only while a crowded fight drops frames |
 | New things appearing | shader compiles and loads mid-play | a saved shader cache; each level warmed up behind its loading screen |
-| Clocks | the system's | CPU held at 1800 MHz (below the heat throttling), GPU and memory at full clock while it runs, put back after |
+| Clocks | system defaults | 1800 MHz CPU limit, performance mode for GPU and memory during play, restored on exit |
 | Names | the system keyboard | an on-screen keyboard driven by the pad |
 | Volume buttons | | a volume bar in the corner |
 | Quitting | the menu | also **Select + Start** (held half a second; it saves on the way) |
@@ -62,8 +69,8 @@ Everything else is Torchlight Rekindled as it is.
   (RG353VS/M/P, RG503, RGB30) should work but are untested.
 
 ## Setup
-1. **Download** **Torchlight_RG353V_v1.0.2.zip** from
-   [Releases](https://github.com/retrogameworld/Torchlight-RG353V-Port/releases).
+1. **Download** **Torchlight_RG353V_v1.0.7.zip** from
+   [Releases](https://github.com/retrogameworld/Torchlight-RG353V-Port/releases/latest).
 2. **Unzip it into your ports folder**, the same folder your other ports' `.sh` files are in (on ArkOS
    `roms/ports`, or `roms2/ports` with two SD cards). You get:
    ```
@@ -132,8 +139,8 @@ On the Load Character screen **Y** deletes the selected hero (then **A** to conf
 | Setting | Default | What |
 |---|---|---|
 | `render_scale` | `0.8` | the 3D world's resolution, a share of the screen (0.5-1.0); the HUD stays at 640 x 480 |
-| `scene_msaa` | `4` | anti-aliasing of the 3D world (0, 2, 4) |
-| `frame_lock` | `30` | the frame-rate lock (each frame shown for two refreshes) |
+| `scene_msaa` | `0` | 3D anti-aliasing. `2` or `4` smooths edges at a performance cost |
+| `frame_lock` | `60` | variable up to 60 fps. Set `30` for a two-refresh minimum |
 | `particles` | `0.6` | how many particles, a share of the game's |
 | `map_res` | `256` | the projected light maps' resolution |
 | `cpu_max` | `1800` | the CPU limit in MHz while it runs (1992 is the top, but heats up and throttles) |
@@ -154,12 +161,10 @@ Cortex-A55, a Mali-G52 that speaks OpenGL ES, 2 GB of memory and, on ArkOS, a 20
   and zlib at run time. The program needs nothing newer than glibc 2.29.
 - **OGRE on KMSDRM:** a new OGRE EGL window for ArkOS takes the screen through SDL2's KMSDRM video driver and
   OpenGL ES, presents on the display's vblank, and paces frames to it.
-- **30 fps that holds:** the 3D scene is drawn into its own render target at 80% with 4x MSAA, and the HUD over it
-  at 640 x 480; particles, projector light maps and per-frame upkeep made cheaper; a pile-up governor for
-  crowded fights; steady clocks below the heat throttling. The stages and measurements are in
-  [docs/PERF.md](docs/PERF.md).
-- **No hitches:** shaders are compiled when first needed and cached to `shadercache.bin`; each level's materials,
-  characters, effects and sounds are made ready behind its loading screen.
+- **Rendering and combat** use smaller scenery batches, cached graphics state and less work per enemy spawn.
+  See [docs/PERF.md](docs/PERF.md) for the measurements.
+- **Loading** prepares common effects and sounds ahead of time. The engine caches compiled shaders in
+  `shadercache.bin` for later runs.
 - **4:3:** the console interface's layouts placed for 640 x 480.
 - **The RG353V's buttons:** the port reads SDL2's game controller as PortMaster maps it, by label (SDL's A is
   the RG353V's A); the first start paints the RG353V's buttons into your own copy's button icons.
@@ -168,10 +173,12 @@ Cortex-A55, a Mali-G52 that speaks OpenGL ES, 2 GB of memory and, on ArkOS, a 20
 The port's source is in [`source`](source): the new files laid out as in Rekindled's tree
 ([`source/arkos`](source/arkos)), the edits to Rekindled and OGRE as scripts that apply them
 ([`source/scripts/arkos_mods.py`](source/scripts/arkos_mods.py), [`source/scripts/mods`](source/scripts/mods)),
-the build scripts, and the launcher, setup and updater ([`source/port`](source/port)). The full difference from
+the build scripts, and the launcher, setup and updater ([`source/port`](source/port)). The v1.0.2 baseline difference from
 Rekindled `fc706d6` after a build, OGRE included, is
 [`source/changes-vs-rekindled-fc706d6.patch`](source/changes-vs-rekindled-fc706d6.patch) (it also holds Rekindled's
-own `patches/`, which its build applies). It is **open source under the GNU GPL version 3**, as Torchlight
+own `patches/`, which its build applies). The build applies the additional v1.0.7 changes through
+`wqn_rg353v.py` to `wqr_rg353v.py` in `source/scripts/mods/`. Use a full build with GNU `patch` installed
+so both OGRE and the engine are rebuilt. It is **open source under the GNU GPL version 3**, as Torchlight
 Rekindled is (see [LICENSE](LICENSE) and `source/port/torchlight/THIRD_PARTY_NOTICES.txt`).
 
 To build, on x86-64 Linux (Debian 12/13 or WSL2), as root:

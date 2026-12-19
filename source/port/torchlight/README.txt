@@ -3,7 +3,7 @@ Torchlight for the RG353V - Torchlight Rekindled built for ArkOS
 
 Torchlight (Runic Games, 2009) as it was on the Xbox 360, on the Anbernic RG353V: Torchlight Rekindled, an
 engine that reads your own copy of the game and follows Runic's Xbox 360 version (its controls, interface,
-pet and armour sets), built for ArkOS with a steady 30 fps. Licence: GPL-3.0 (LICENSE, THIRD_PARTY_NOTICES.txt).
+pet and armour sets), built for ArkOS with variable frame rate. Licence: GPL-3.0 (LICENSE, THIRD_PARTY_NOTICES.txt).
 
 Torchlight Rekindled is made by GreenSwampDweller and its contributors:
   https://github.com/GreenSwampDweller/torchlight-rekindled - all the credit for the engine goes to them.
@@ -28,6 +28,13 @@ INSTALL
   are kept as they were in setup/original.zip. After that the game starts straight away. It runs the setup
   again by itself if you copy in a different pak.zip.
 
+UPGRADING TO v1.0.7
+  The updater keeps config.txt. For the new performance settings, edit these lines in torchlight/config.txt
+  while the game is closed, then restart it.
+    frame_lock=60
+    scene_msaa=0
+  Set scene_msaa=4 if you prefer smoother edges. Crowded fights can still dip below 30 fps.
+
 UPDATING
   With Wi-Fi on, hold L1 while starting Ports > Torchlight: it checks GitHub for a newer version and installs
   it. Your pak.zip, music, saves (save/) and settings (config.txt) stay.
@@ -49,10 +56,10 @@ CONTROLS (the game's letters are the RG353V's printed ones: A right, B bottom, X
 
 SETTINGS (config.txt; the defaults are in config.default.txt)
   render_scale=0.8   the 3D world at 80% of the screen, the HUD and text sharp at 640 x 480
-  scene_msaa=4       anti-aliasing of the 3D world
-  frame_lock=30      30 fps, every frame shown for two screen refreshes (even pacing)
+  scene_msaa=0       use 4 for smoother edges at a frame rate cost
+  frame_lock=60      variable up to 60 Hz. Use 30 for a two-refresh minimum
   particles=0.6      fewer particles than the PC game
-  cpu_max=1800       the CPU limit while it runs (1800 MHz keeps it below the heat throttling)
+  cpu_max=1800       the CPU limit while it runs (thermal limits still apply)
   fps=1              the frame-rate counter from the start (L3 toggles it)
 
 TROUBLESHOOTING

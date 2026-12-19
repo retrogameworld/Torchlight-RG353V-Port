@@ -1,5 +1,30 @@
 # Torchlight on the RG353V: the speed work
 
+## v1.0.7 on the RG353V
+
+The display and HUD run at 640 x 480. The 3D scene uses 512 x 384, with scene MSAA off and a 60 fps
+ceiling. Two five-second samples in town averaged 52.6 and 56.2 fps. In the first mine they averaged
+50.4 and 48.6 fps. These are short samples from the release executable.
+
+For combat, we replayed two encounters with a fixed seed and an invulnerable hero. Each sample covered
+roughly 20-24 seconds. The comparison build was an internal test build with 4x scene MSAA.
+The results include both the rendering setting change and engine optimizations.
+
+| Encounter | Nearby enemies | Previous test build (fps) | v1.0.7 (fps) | Slowest 30 frames in v1.0.7 (fps) |
+|---|---:|---:|---:|---:|
+| Tomb of the Awakened | 16 | 29.7 | 32.1 | 29.7 |
+| Black Palace | 8 | 29.1 | 35.9 | 28.7 |
+
+The share of frames taking longer than 33.33 ms fell from 43% to 22% in the Tomb and from 51% to 15%
+in Black Palace. Attack timing varies between runs. The handheld also throttled under sustained load.
+Expect occasional dips below 30 fps. For smoother edges, set `scene_msaa=4` at a cost to frame rate.
+
+The engine groups dungeon scenery in 24-unit cells, caches mesh paths and skill templates, and prepares
+six common combat materials and up to 20 entrance animations while loading each floor. OGRE and the engine
+both use link-time optimization. The launcher keeps the existing 1800 MHz CPU limit.
+
+## Earlier work on the original 30 fps profile
+
 The source's comments and the edit scripts (`source/scripts/mods/wp*.py`, `wq*.py`) refer to the stages below.
 
 Goal: a steady picture with the best visuals the RK3566 allows. A locked 60 fps in town is not reachable on it

@@ -62,15 +62,13 @@ export LD_LIBRARY_PATH="$GAMEDIR/libs:$LD_LIBRARY_PATH"
 GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)
 echo performance | $ESUDO tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor > /dev/null 2>&1
 # The GPU and the memory at full clock too. EmulationStation starts ports with its "ondemand" profile, where
-# the GPU (simple_ondemand) and the memory (dmc_ondemand) clock down whenever the 30 fps lock leaves them
+# the GPU (simple_ondemand) and the memory (dmc_ondemand) clock down when the display wait leaves them
 # idle between frames - and the next frame is then late. Their governors are put back after.
 GPUGOV=/sys/devices/platform/fde60000.gpu/devfreq/fde60000.gpu/governor
 DMCGOV=/sys/devices/platform/dmc/devfreq/dmc/governor
 OLDGPU=$(cat $GPUGOV 2>/dev/null); OLDDMC=$(cat $DMCGOV 2>/dev/null)
 echo performance | $ESUDO tee $GPUGOV $DMCGOV > /dev/null 2>&1
-# The CPU held at cpu_max MHz (config.txt, 1800 by default): at its top step (1992) the RK3566 heats to
-# 82 C and the thermal manager cuts it to 1416 in bursts, which costs frames; at 1800 it stays near 76 C
-# and every frame of the 30 fps lock holds. The limit is put back after.
+# Limit the CPU to cpu_max MHz (default 1800) to reduce heat. Restore the original limit on exit.
 CPUMAX=$(grep -oE "^cpu_max=[0-9]+" "$GAMEDIR/config.txt" 2>/dev/null | cut -d= -f2)
 CPUMAX=${CPUMAX:-1800}
 OLDMAX=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)
@@ -85,10 +83,7 @@ $ESUDO chmod 666 $CAPFILE 2>/dev/null
 # (x0.45 at level 2, x0.25 at level 3) and half-rate skeleton poses from 7 / 4 units away from the hero.
 export TL_WPB_SCALE2="${TL_WPB_SCALE2:-0.45}" TL_WPB_SCALE3="${TL_WPB_SCALE3:-0.25}"
 export TL_WPC_FAR2="${TL_WPC_FAR2:-7}" TL_WPC_FAR3="${TL_WPC_FAR3:-4}"
-# The level warm-up's step that hands the level's characters to GPU skinning behind the loading screen (and makes
-# their outline, shadow and highlight shaders ahead) left the hero invisible but for his weapon: off (v1.0.1).
-# The rest of the warm-up stays on; the shader cache covers most of what that step made ahead.
-export TL_WQC_VARIANTS_OFF="${TL_WQC_VARIANTS_OFF:-1}"
+# Use the engine's settled GPU skinning warm-up.
 
 # Select + Start ends the game, as in every PortMaster port (gptokeyb's hotkey kill).
 $GPTOKEYB "torchlight" &

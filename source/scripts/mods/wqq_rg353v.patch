@@ -1,0 +1,401 @@
+--- a/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
++++ b/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
+@@ -349,6 +349,7 @@
+         if (tlEmpty() && Pass::getPassGraveyard().empty() && Pass::getDirtyHashList().empty())
+             return;
+ #endif
++#if !defined(OGRE_EGL_ARKOS)
+         // Delete queue groups which are using passes which are to be
+         // deleted, we won't need these any more and they clutter up 
+         // the list and can cause problems with future clones
+@@ -378,6 +379,7 @@
+         // it needs to be acted on for all groups, the parent queue takes 
+         // care of this afterwards
+ 
++#endif
+         // Now empty the remaining collections
+         // Note that groups don't get deleted, just emptied hence the difference
+         // between the pass groups which are removed above, and clearing done
+@@ -420,6 +422,23 @@
+     void QueuedRenderableCollection::clear(void)
+     {
+ #if defined(OGRE_EGL_ARKOS)
++        // Passes are retained only by grouped collections. Retire them here,
++        // before rehashing. Empty priority slots and sorted-only overlays
++        // do not have to walk the two global lists on every viewport.
++        if (!mGrouped.empty())
++        {
++            if (!Pass::getPassGraveyard().empty())
++            {
++                OGRE_LOCK_MUTEX(Pass::msPassGraveyardMutex);
++                for (auto* p : Pass::getPassGraveyard()) removePassGroup(p);
++            }
++            if (!Pass::getDirtyHashList().empty())
++            {
++                OGRE_LOCK_MUTEX(Pass::msDirtyHashListMutex);
++                for (auto* p : Pass::getDirtyHashList()) removePassGroup(p);
++            }
++        }
++        if (tlEmpty()) return;
+         static const bool tlOn = tlWpaOn("queue");
+         if (tlOn)
+         {
+--- a/external/ogre/Components/Overlay/src/OgreOverlayContainer.cpp
++++ b/external/ogre/Components/Overlay/src/OgreOverlayContainer.cpp
+@@ -219,6 +219,11 @@
+         // Update children
+         for (const auto& p : mChildren)
+         {
++#if defined(OGRE_EGL_ARKOS)
++            // A hidden child never enters this render queue. Leave any
++            // pending buffer uploads dirty until its first visible update.
++            if (!p.second->isVisible()) continue;
++#endif
+             p.second->_update();
+         }
+     }
+--- a/external/ogre/Components/Overlay/src/OgreOverlay.cpp
++++ b/external/ogre/Components/Overlay/src/OgreOverlay.cpp
+@@ -293,6 +293,9 @@
+             // Add 2D elements
+             for (auto *e : m2DElements)
+             {
++#if defined(OGRE_EGL_ARKOS)
++                if (!e->isVisible()) continue;
++#endif
+                 e->_update();
+                 e->_updateRenderQueue(queue);
+             }
+--- a/external/ogre/Components/Overlay/src/OgreOverlayElement.cpp
++++ b/external/ogre/Components/Overlay/src/OgreOverlayElement.cpp
+@@ -108,6 +108,10 @@
+     //---------------------------------------------------------------------
+     void OverlayElement::setDimensions(Real width, Real height)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (mMetricsMode == GMM_RELATIVE ? (mWidth == width && mHeight == height)
++                                         : (mPixelWidth == width && mPixelHeight == height)) return;
++#endif
+         if (mMetricsMode != GMM_RELATIVE)
+         {
+             mPixelWidth = width;
+@@ -124,6 +128,10 @@
+     //---------------------------------------------------------------------
+     void OverlayElement::setPosition(Real left, Real top)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (mMetricsMode == GMM_RELATIVE ? (mLeft == left && mTop == top)
++                                         : (mPixelLeft == left && mPixelTop == top)) return;
++#endif
+         if (mMetricsMode != GMM_RELATIVE)
+         {
+             mPixelLeft = left;
+--- a/external/ogre/Components/Overlay/src/OgrePanelOverlayElement.cpp
++++ b/external/ogre/Components/Overlay/src/OgrePanelOverlayElement.cpp
+@@ -206,6 +206,9 @@
+     //---------------------------------------------------------------------
+     void PanelOverlayElement::setUV(Real u1, Real v1, Real u2, Real v2)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (mU1 == u1 && mU2 == u2 && mV1 == v1 && mV2 == v2) return;
++#endif
+         mU1 = u1;
+         mU2 = u2;
+         mV1 = v1;
+--- a/external/ogre/Components/Overlay/src/OgreTextAreaOverlayElement.cpp
++++ b/external/ogre/Components/Overlay/src/OgreTextAreaOverlayElement.cpp
+@@ -404,6 +404,9 @@
+ 
+     void TextAreaOverlayElement::setCaption( const DisplayString& caption )
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (mCaption == caption) return;
++#endif
+         mCaption = caption;
+         mGeomPositionsOutOfDate = true;
+         mGeomUVsOutOfDate = true;
+@@ -547,6 +550,9 @@
+     //---------------------------------------------------------------------
+     void TextAreaOverlayElement::setColour(const ColourValue& col)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (mColourBottom == col && mColourTop == col) return;
++#endif
+         mColourBottom = mColourTop = col;
+         mColoursChanged = true;
+     }
+--- a/src/render/renderer.cpp
++++ b/src/render/renderer.cpp
+@@ -3309,6 +3309,10 @@
+     if (placement.light_density > 0) {
+         entity->setRenderQueueGroup(static_cast<Ogre::uint8>(kLightMapGroupFirst));
+         entity->setVisibilityFlags(kVisibilityLightMap);
++#if defined(TL_PLATFORM_ARKOS)
++        // The light's copies share its node, with no script handle.
++        node->setSubtreeVisibilityFlags(kVisibilityLightMap);
++#endif
+         light_pool_meshes.push_back(entity);
+         for (unsigned copy = 1; copy < placement.light_density; ++copy) {
+             Ogre::Entity* again = scene->createEntity(mesh);
+--- a/external/ogre/OgreMain/src/OgreSceneNode.cpp
++++ b/external/ogre/OgreMain/src/OgreSceneNode.cpp
+@@ -554,7 +554,18 @@
+             if (call)
+             {
+                 ++tlPassed;
+-                c->_findVisibleObjects(cam, queue, visibleBounds, true, displayNodes, onlyShadowCasters);
++                // The mask and the camera's six planes just accepted this
++                // same finite box. Leaf nodes do not have a recursive walk.
++                // Keep the usual camera notification and object-level test.
++                if (!check && k.kind == 1 && c->getChildren().empty() &&
++                    typeid(*c) == typeid(SceneNode))
++                {
++                    for (auto* o : c->mObjectsByName)
++                        if (o->getVisibilityFlags() & mask)
++                            queue->processVisibleObject(o, cam, onlyShadowCasters, visibleBounds);
++                }
++                else
++                    c->_findVisibleObjects(cam, queue, visibleBounds, true, displayNodes, onlyShadowCasters);
+             }
+         }
+         if (check && ++tlCalls % 2000 == 0)
+--- a/src/render/renderer_particle_lists.cpp
++++ b/src/render/renderer_particle_lists.cpp
+@@ -396,7 +396,6 @@
+ }
+ 
+ void Renderer::Impl::destroy_particle_holders(std::vector<Ogre::SceneNode*>& holders) {
+-    tl_placement_dirty = true;
+     // One pass over the systems and the node maps for the whole list.
+     std::set<const Ogre::SceneNode*> going;
+     for (Ogre::SceneNode* holder : holders) {
+@@ -409,6 +408,7 @@
+         holders.clear();
+         return;
+     }
++    tl_placement_dirty = true;
+ #if defined(TL_PLATFORM_ARKOS)
+     // Torchlight (RG353V, wpc r6holders / r6index): the same destruction at the cost of the
+     // holders going rather than of the level (core/wpc_r6_switch.h).
+--- a/src/render/renderer_effects.cpp
++++ b/src/render/renderer_effects.cpp
+@@ -1201,8 +1201,11 @@
+         if (system.cparticle != 0) live.push_back(system.cparticle);
+     }
+     std::sort(live.begin(), live.end());
++    // Both lists are ordered. Skip duplicates as the map advances.
++    auto at = live.begin();
+     for (auto it = placed_particles.begin(); it != placed_particles.end();) {
+-        if (std::binary_search(live.begin(), live.end(), it->first)) {
++        while (at != live.end() && *at < it->first) ++at;
++        if (at != live.end() && *at == it->first) {
+             ++it;
+             continue;
+         }
+--- a/external/ogre/RenderSystems/GLES2/include/OgreGLES2StateCacheManager.h
++++ b/external/ogre/RenderSystems/GLES2/include/OgreGLES2StateCacheManager.h
+@@ -44,12 +44,27 @@
+ #if defined(OGRE_EGL_ARKOS)
+         /// TL wpb: mActiveVertexArray / mActiveTextureUnit are what GL holds (else unknown).
+         bool mTlVaoKnown = false;
++        // GL_ELEMENT_ARRAY_BUFFER belongs to the VAO. A collision in
++        // this bounded table means a real bind, never a guessed binding.
++        struct IndexSlot { GLuint vao, buffer, epoch; };
++        IndexSlot mTlElements[2048] = {};
++        GLuint mTlElementEpoch = 1;
++        void tlForgetElements() {
++            if (++mTlElementEpoch == 0) {
++                for (auto& slot : mTlElements) slot.epoch = 0;
++                mTlElementEpoch = 1;
++            }
++        }
+         bool mTlUnitKnown = false;
+         // Only nonzero 2D names are cached. A zero slot always takes the real bind.
+         GLuint mTlBound2D[OGRE_MAX_TEXTURE_LAYERS] = {};
+     public:
++        bool tlBound2D(size_t unit, GLuint id) const {
++            return id && mTlUnitKnown && unit < OGRE_MAX_TEXTURE_LAYERS && mTlBound2D[unit] == id;
++        }
+         void tlInvalidate() {
+             mTlVaoKnown = false;
++            tlForgetElements();
+             mTlUnitKnown = false;
+             for (GLuint& id : mTlBound2D) id = 0;
+         }
+--- a/external/ogre/RenderSystems/GLES2/src/OgreGLES2StateCacheManager.cpp
++++ b/external/ogre/RenderSystems/GLES2/src/OgreGLES2StateCacheManager.cpp
+@@ -129,6 +129,7 @@
+         mActiveVertexArray = 0;
+ #if defined(OGRE_EGL_ARKOS)
+         mTlVaoKnown = false;
++        tlForgetElements();
+         tlInvalidate();
+ #endif
+ 
+@@ -142,6 +143,14 @@
+ 
+     void GLES2StateCacheManager::bindGLBuffer(GLenum target, GLuint buffer)
+     {
++#if defined(OGRE_EGL_ARKOS) && !defined(OGRE_ENABLE_STATE_CACHE)
++        if (target == GL_ELEMENT_ARRAY_BUFFER && kTlWpbVao && mTlVaoKnown && mActiveVertexArray) {
++            auto& slot = mTlElements[mActiveVertexArray % 2048];
++            if (buffer && slot.epoch == mTlElementEpoch &&
++                slot.vao == mActiveVertexArray && slot.buffer == buffer) return;
++            slot = {mActiveVertexArray, buffer, mTlElementEpoch};
++        }
++#endif
+ #ifdef OGRE_ENABLE_STATE_CACHE
+         auto ret = mActiveBufferMap.emplace(target, buffer);
+         if(ret.first->second != buffer) // Update the cached value if needed
+@@ -175,6 +184,9 @@
+         if(buffer == 0)
+             return;
+         
++#if defined(OGRE_EGL_ARKOS)
++        if (target == GL_ELEMENT_ARRAY_BUFFER) tlForgetElements();
++#endif
+         if(target == GL_FRAMEBUFFER)
+         {
+             OGRE_CHECK_GL_ERROR(glDeleteFramebuffers(1, &buffer));
+@@ -213,8 +225,7 @@
+         }
+ #else
+ #if defined(OGRE_EGL_ARKOS)
+-        // TL wpb: the element array binding is re-sent every draw by _render, so only the
+-        // redundant VAO bind is dropped.
++        // Reuse only a known current vertex array.
+         if (kTlWpbVao && mTlVaoKnown && mActiveVertexArray == vao)
+             return;
+         mActiveVertexArray = vao;
+--- a/external/ogre/RenderSystems/GLES2/include/OgreGLES2RenderSystem.h
++++ b/external/ogre/RenderSystems/GLES2/include/OgreGLES2RenderSystem.h
+@@ -84,6 +84,7 @@
+             CompareFunction mTlDepthFunc = CMPF_ALWAYS_PASS;
+             float mTlBiasConst = 0.0f, mTlBiasSlope = 0.0f;
+             int mTlCullKey = 0;
++            float mTlLineWidth = -1.0f;
+             bool mTlA2C = false;
+ #endif
+             /// State cache manager which responsible to reduce redundant state changes
+--- a/external/ogre/RenderSystems/GLES2/src/OgreGLES2RenderSystem.cpp
++++ b/external/ogre/RenderSystems/GLES2/src/OgreGLES2RenderSystem.cpp
+@@ -688,7 +688,6 @@
+ 
+     void GLES2RenderSystem::_setTexture(size_t stage, bool enabled, const TexturePtr &texPtr)
+     {
+-        mStateCacheManager->activateGLTextureUnit(stage);
+ #if defined(OGRE_EGL_ARKOS)
+         if (enabled && kTlWpbTex)
+         {
+@@ -700,12 +699,19 @@
+                 tex->touch();
+             mTextureTypes[stage] = tex->getGLES2TextureTarget();
+             mCurTexMipCount = tex->getNumMipmaps();
+-            mStateCacheManager->bindGLTexture(mTextureTypes[stage], tex->getGLID());
++            // Selecting the texture unit is itself a driver call. Projector
++            // textures frequently stay bound across a change of material.
++            if (mTextureTypes[stage] != GL_TEXTURE_2D ||
++                !mStateCacheManager->tlBound2D(stage, tex->getGLID())) {
++                mStateCacheManager->activateGLTextureUnit(stage);
++                mStateCacheManager->bindGLTexture(mTextureTypes[stage], tex->getGLID());
++            }
+             if (stage < OGRE_MAX_TEXTURE_LAYERS)
+                 mSamplerTextures[stage] = tex->getGLID() ? tex : NULL;
+             return;
+         }
+ #endif
++        mStateCacheManager->activateGLTextureUnit(stage);
+         if (enabled)
+         {
+             GLES2TexturePtr tex = static_pointer_cast<GLES2Texture>(texPtr);
+@@ -754,8 +760,6 @@
+ 
+     void GLES2RenderSystem::_setSampler(size_t unit, Sampler& sampler)
+     {
+-        mStateCacheManager->activateGLTextureUnit(unit);
+-
+         GLenum target = mTextureTypes[unit];
+ 
+         const Sampler::UVWAddressingMode& uvw = sampler.getAddressingMode();
+@@ -786,6 +790,8 @@
+         }
+ #endif
+ 
++        // A cached sampler needs no texture state changes at all.
++        mStateCacheManager->activateGLTextureUnit(unit);
+         bool hasBorderClamp = hasMinGLVersion(3, 2) || checkExtension("GL_EXT_texture_border_clamp") ||
+                               checkExtension("GL_OES_texture_border_clamp");
+ 
+@@ -841,6 +847,7 @@
+     void GLES2RenderSystem::_tlInvalidateState()
+     {
+         mTlBlendValid = mTlDepthValid = mTlBiasValid = mTlCullValid = mTlA2CValid = false;
++        mTlLineWidth = -1.0f;
+         if (mStateCacheManager)
+             mStateCacheManager->tlInvalidate();
+         GLSLESLinkProgram::_tlForgetUsedProgram();
+@@ -858,6 +865,10 @@
+ 
+     void GLES2RenderSystem::_setLineWidth(float width)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (kTlWpbState && width > 0.0f && mTlLineWidth == width) return;
++        mTlLineWidth = width;
++#endif
+         OGRE_CHECK_GL_ERROR(glLineWidth(width));
+     }
+ 
+@@ -969,6 +980,8 @@
+     {
+         mCullingMode = mode;
+ #if defined(OGRE_EGL_ARKOS)
++        const bool sameFace = kTlWpbState && mTlCullValid &&
++                              ((mTlCullKey & 16) != 0) == flipFrontFace();
+         if (kTlWpbState)
+         {
+             const int key = int(mode) | (flipFrontFace() ? 16 : 0);
+@@ -986,7 +999,12 @@
+ 
+         GLenum cullMode;
+         bool flip = flipFrontFace();
+-        OGRE_CHECK_GL_ERROR(glFrontFace(flip ? GL_CW : GL_CCW));
++#if defined(OGRE_EGL_ARKOS)
++        if (!sameFace)
++#endif
++        {
++            OGRE_CHECK_GL_ERROR(glFrontFace(flip ? GL_CW : GL_CCW));
++        }
+ 
+         switch (mode)
+         {
+--- a/src/core/world_unit_effects.cpp
++++ b/src/core/world_unit_effects.cpp
+@@ -822,11 +822,10 @@
+                 continue;
+             }
+             const uint64_t wpd_t = wpd_prof ? tl::core::wpd_r6_now_ns() : 0;
+-            load_recharge_rates();
+-            const std::string unit = machine->unit_of(node);
++            // Rates were loaded at the start of the tick. wpd_idle guarantees
++            // empty passive and dynamic lists, so no status can be converted.
+             std::vector<tl::core::ScriptEvent> events;
+             machine->knock_back_unit(node, tl::core::Vec3{});
+-            convert_held_statuses(machine->unit_ai(node), effects, unit);
+             (void)machine->set_unit_stunned(node, false, quest_log.state(), events);
+             if (SceneUnit* drawn = scene_unit_of(machine, node)) {
+                 load_unit_themes();
+@@ -841,7 +840,13 @@
+             if (NodeMap* nodes = view.nodes; nodes != nullptr && !events.empty()) {
+                 apply_script_events(events, *nodes);
+             }
+-            update_unit_hp_of(view, node, effects, unit, dt, events);
++            // Keep regeneration, pet equipment, stun transitions and their
++            // callbacks. Only skip a proven zero change to a normal actor.
++            if (!events.empty() || recharge_rates.hp != 0.0f ||
++                (machine == &script && node == pet_node_id) || machine->unit_is_player_pet(node)) {
++                const std::string unit = machine->unit_of(node);
++                update_unit_hp_of(view, node, effects, unit, dt, events);
++            }
+             if (wpd_prof) prof.tick_idle_ns += tl::core::wpd_r6_now_ns() - wpd_t;
+         }
+     }

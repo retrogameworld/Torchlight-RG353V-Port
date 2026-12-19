@@ -1,0 +1,383 @@
+--- a/src/platform/arkos/overlay.cpp
++++ b/src/platform/arkos/overlay.cpp
+@@ -43,6 +43,15 @@
+ std::atomic<bool> g_stop{false};
+ std::vector<int> g_fds;
+ std::thread g_thread;
++
++// The watcher must stop before the thread and input descriptors are destroyed.
++struct VolumeCleanup {
++    ~VolumeCleanup() {
++        g_stop = true;
++        if (g_thread.joinable()) g_thread.join();
++        for (int fd : g_fds) close(fd);
++    }
++} g_volume_cleanup;
+ 
+ int mixer_level() {
+     for (const char* control : {"Master", "PCM", "Playback"}) {
+@@ -321,6 +330,7 @@
+ }  // namespace
+ 
+ void volume_start() {
++    if (g_thread.joinable()) return;
+     for (int i = 0; i < 32; ++i) {
+         const std::string path = "/dev/input/event" + std::to_string(i);
+         const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+--- a/src/platform/arkos/platform_frame.cpp
++++ b/src/platform/arkos/platform_frame.cpp
+@@ -89,6 +89,7 @@
+     int64_t paced_ns = 0;
+     // The lock.
+     int lock = 0;      // config.txt frame_lock
++    float filtered = 0, balance = 0;
+     int interval = 1;  // vblanks a present
+     LockMode mode = LockMode::Off;
+     bool finish = false;  // TL_SWAP_FINISH=1
+@@ -511,7 +512,7 @@
+ // shakes. Here, under the lock: the time between the vblanks of the last two presents (kernel stamps),
+ // which is how far apart the last two frames were shown (2 vblanks = 33.3 ms in steady play, 3 after a
+ // late frame). The measured time where there is no such pair: no lock, no vblank counter, no present
+-// since the last call (frames held behind the loading screen) or a gap over 12 vblanks (a load).
++// since the last call (frames held behind the loading screen) or a gap over five vblanks (a stall).
+ // TL_PACED_DELTA_OFF=1: the measured time always (A/B).
+ extern "C" float tl_arkos_paced_delta(float measured) {
+     static const bool off = [] {
+@@ -520,6 +521,7 @@
+     }();
+     Pacing& p = g_pacing;
+     if (off || p.mode == LockMode::Off || !p.have_seq) {
++        p.filtered = p.balance = 0;
+         p.paced_have = false;
+         return measured;
+     }
+@@ -533,8 +535,20 @@
+     const int64_t span = p.last_seq_ns - p.paced_ns;
+     p.paced_seq = p.last_seq;
+     p.paced_ns = p.last_seq_ns;
+-    if (vblanks == 0 || vblanks > 12 || span <= 0) return measured;
+-    return static_cast<float>(static_cast<double>(span) * 1e-9);
++    if (vblanks == 0 || vblanks > 5 || span <= 0) {
++        p.filtered = p.balance = 0;
++        return measured;
++    }
++    // At a variable rate, alternating 1 and 2 refreshes used to make
++    // movement alternate between half and double steps. Carry only the
++    // difference from a short moving average, bounded to half a refresh.
++    const float elapsed = static_cast<float>(static_cast<double>(span) * 1e-9);
++    if (p.interval != 1 || p.lock <= 0) return elapsed;
++    const float mean = p.filtered > 0 ? p.filtered * 0.7f + elapsed * 0.3f : elapsed;
++    const float available = elapsed + p.balance;
++    p.filtered = mean;
++    p.balance = std::clamp(available - mean, -0.008f, 0.008f);
++    return available - p.balance;
+ }
+ 
+ extern "C" void tl_arkos_defer_present(int on) {
+--- a/src/render/renderer.cpp
++++ b/src/render/renderer.cpp
+@@ -3410,6 +3410,12 @@
+     for (Set& set : sets) {
+         set.geometry =
+             scene->createStaticGeometry(std::string(set.name) + std::to_string(++baked_sets));
++        const char* region = std::getenv("TL_REGION");
++        const float side = region ? std::atof(region) : 32.0f;
++        if (side >= 16 && side < 1000) {
++            set.geometry->setRegionDimensions(Ogre::Vector3(side, 1000, side));
++            set.geometry->setOrigin(Ogre::Vector3(0, -500, 0));
++        }
+         set.geometry->setRenderQueueGroup(static_cast<Ogre::uint8>(set.queue));
+     }
+ 
+--- a/src/render/renderer_items.cpp
++++ b/src/render/renderer_items.cpp
+@@ -2237,7 +2237,8 @@
+         };
+         for (size_t i = 0; i < dropped_items.size(); ++i) {
+             // Nothing to take while it flies (`drop` / `updateDrop`, vtable +0x40).
+-            if (dropped_items[i].flying) continue;
++            if (dropped_items[i].flying || !dropped_items[i].node ||
++                !dropped_items[i].presence.active || !dropped_items[i].presence.visible) continue;
+             const float dist = planar(dropped_items[i].node->getPosition());
+             if (dist <= best) {
+                 best = dist;
+@@ -2257,6 +2258,9 @@
+                 const float dist = planar(Ogre::Vector3(view.at.x, view.at.y, view.at.z));
+                 if (!(dist <= best)) continue;
+                 if (non_selectable_prop_of(view.unit)) continue;
++                const auto shown = trigger_presence.find(instance_key(view.id, machine));
++                if (shown != trigger_presence.end() &&
++                    (!shown->second.presence.active || !shown->second.presence.visible)) continue;
+ #else
+                 if (non_selectable_prop(view.unit)) continue;
+                 const float dist = planar(Ogre::Vector3(view.at.x, view.at.y, view.at.z));
+@@ -2330,6 +2334,9 @@
+                 tl::core::SecondPickCandidate pick;
+                 pick.local_x = local.x;
+                 pick.local_z = local.z;
++                // Even fishing holes cannot be chosen beyond 3.8 units. Reject
++                // distant candidates before doing a level collision query.
++                if (std::abs(local.x) > 4.0f || std::abs(local.z) > 4.0f) return;
+                 pick.fishing_hole = fishing_hole;
+                 tl::core::CollisionHit hit;
+                 pick.in_sight =
+@@ -2343,7 +2350,7 @@
+             };
+             for (size_t i = 0; i < dropped_items.size(); ++i) {
+                 const DroppedWorldItem& dropped = dropped_items[i];
+-                if (dropped.flying || !dropped.presence.active || !dropped.presence.visible)
++                if (dropped.flying || !dropped.node || !dropped.presence.active || !dropped.presence.visible)
+                     continue;
+                 Source source;
+                 source.dropped = static_cast<int>(i);
+@@ -2355,6 +2362,8 @@
+                 for (const tl::core::LevelScript::UnitTriggerView& view : owner.unit_triggers()) {
+                     const int64_t key = instance_key(view.id, machine);
+                     if (!view.armed) continue;
++                    if (std::abs(view.at.x - here.x) > 4.0f ||
++                        std::abs(view.at.z - here.z) > 4.0f) continue;
+ #if defined(TL_PLATFORM_ARKOS)
+                     if (non_selectable_prop_of(view.unit)) continue;  // wpa r2 'props'
+ #else
+--- a/src/render/renderer_player.cpp
++++ b/src/render/renderer_player.cpp
+@@ -326,6 +326,12 @@
+     for (auto& [name, su] : scene_units) {
+         if (su.entity == nullptr || su.entity->getParentSceneNode() == nullptr) continue;
+ #if defined(TL_PLATFORM_ARKOS)
++        // Lighting uniforms only affect the camera image. Leave a generous
++        // margin for attachments, animation and movement before the next frame.
++        const auto& centre = su.entity->getParentSceneNode()->_getDerivedPosition();
++        if (camera && (centre - focus).squaredLength() > 32.0f * 32.0f &&
++            !camera->isVisible(Ogre::Sphere(centre, 12.0f + su.entity->getBoundingRadius())))
++            continue;
+         // PORT (ArkOS speed, wpd light): the radius kept in the entity's tags with the unit's
+         // name (an equality compare, no hash); the map fills it as before.
+         if (wpd_light_enabled()) {
+@@ -1261,10 +1267,9 @@
+     const unsigned long long select_started = root->getTimer()->getMicroseconds();
+     const bool have_selection = update_pad_selection(true);
+     const bool free_to_act = !script_dialog_open() && !script_player_disabled && !line_took_a;
+-    // The item target's own slot (`CCharacter::setTargetItem`), only sought
+-    // while nothing is targeted for combat/talk - the original clears
+-    // whichever of the two it is not using.
+-    const bool have_item = update_item_selection(!have_selection);
++    // An enemy belongs to X and aimed skills. Keep A available for a nearby
++    // drop or prop. A friendly conversation still takes precedence.
++    const bool have_item = update_item_selection(!have_selection || pad_selected_hostile);
+     prof_select_us += root->getTimer()->getMicroseconds() - select_started;
+     // The stick walk reads the hold flag (+0x1fe)
+     // before the X block sets it: the frame X goes down still walks.
+--- a/src/render/renderer_world.cpp
++++ b/src/render/renderer_world.cpp
+@@ -2367,6 +2367,11 @@
+     Impl& m = *impl_;
+     if (m.config.headless) return;
+     m.loading.hide();
++
++    // The previous level or menu may have consumed A. A fresh renderer
++    // has no button history and spawns on the return trigger. Require a
++    // release before accepting a new interaction or dismissing a dialog.
++    m.confirm_held = true;
+ 
+     // The HUD only when someone holds the controller (not --mesh or the backdrops).
+     if (m.player_control) {
+--- a/src/render/inventory_menu.cpp
++++ b/src/render/inventory_menu.cpp
+@@ -1898,6 +1898,37 @@
+         "", "Merchant", "Stash", "Shared Stash", "Transmuter", "", "", "", "", ""};
+     set_widget_text("vendor/characterName", kCaptions[static_cast<int>(vendor_)]);
+ 
++    // Select the stocked tab before painting its caption and highlight.
++    // A merchant's stock, the Transmuter's own inventory or a stash's, by the
++    // same categoriser the bag uses, which lists everything
++    // of a combiner's under tab 0.
++    const bool combiner = vendor_ == VendorScreen::Combine;
++    const bool stash = vendor_ == VendorScreen::Stash || vendor_ == VendorScreen::SharedStash;
++    vendor_rows_.clear();
++    const tl::core::Inventory* stock = merchant || combiner || stash ? vendor_stock_ : nullptr;
++    const auto listed_under = [&](const tl::core::InventorySlot& held) {
++        return unit_types_ != nullptr
++                   ? tl::core::inventory_filter_of(held.item.unittype, *unit_types_, combiner)
++                   : 0;
++    };
++    if (vendor_tab_pending_ && stock != nullptr) {
++        // on opening: the first of the six tabs that lists
++        // anything, else the tab the tray already had. The
++        // console never asks for `MERCHANTTAB`, which the PC opens on
++        // (`CMerchantMenu::setOpen`).
++        vendor_tab_pending_ = false;
++        for (int tab = 0; tab < tl::core::kInventoryFilterCount; ++tab) {
++            bool any = false;
++            for (const tl::core::InventorySlot& held : stock->slots()) {
++                if (held.count > 0 && listed_under(held) == tab) any = true;
++            }
++            if (any) {
++                vendor_tab_ = tab;
++                break;
++            }
++        }
++    }
++
+     // The merchant's own tab strip; the others keep the bag's.
+     static const char* const kTabs[6][3] = {
+         {"vendor/inventory_filter_weapons", "merchant_tab_weapons", "tab_weapons"},
+@@ -1940,35 +1971,6 @@
+     // "Swap items to the Transmuter to create new items." belongs to the
+     // combiner's screen and to no other.
+     set_widget_visible("vendor/transmutor", vendor_ == VendorScreen::Combine);
+-    // A merchant's stock, the Transmuter's own inventory or a stash's, by the
+-    // same categoriser the bag uses, which lists everything
+-    // of a combiner's under tab 0.
+-    const bool combiner = vendor_ == VendorScreen::Combine;
+-    const bool stash = vendor_ == VendorScreen::Stash || vendor_ == VendorScreen::SharedStash;
+-    vendor_rows_.clear();
+-    const tl::core::Inventory* stock = merchant || combiner || stash ? vendor_stock_ : nullptr;
+-    const auto listed_under = [&](const tl::core::InventorySlot& held) {
+-        return unit_types_ != nullptr
+-                   ? tl::core::inventory_filter_of(held.item.unittype, *unit_types_, combiner)
+-                   : 0;
+-    };
+-    if (vendor_tab_pending_ && stock != nullptr) {
+-        // on opening: the first of the six tabs that lists
+-        // anything, else the tab the tray already had. The
+-        // console never asks for `MERCHANTTAB`, which the PC opens on
+-        // (`CMerchantMenu::setOpen`).
+-        vendor_tab_pending_ = false;
+-        for (int tab = 0; tab < tl::core::kInventoryFilterCount; ++tab) {
+-            bool any = false;
+-            for (const tl::core::InventorySlot& held : stock->slots()) {
+-                if (held.count > 0 && listed_under(held) == tab) any = true;
+-            }
+-            if (any) {
+-                vendor_tab_ = tab;
+-                break;
+-            }
+-        }
+-    }
+     if (stock != nullptr) {
+         for (size_t i = 0; i < stock->slots().size(); ++i) {
+             const tl::core::InventorySlot& held = stock->slots()[i];
+--- a/src/core/world_level.cpp
++++ b/src/core/world_level.cpp
+@@ -1112,6 +1112,7 @@
+         machine.hierarchy = placing_hierarchy;
+         machine.link_path = room_link_path;
+         nested_scripts.push_back(std::move(machine));
++        machines_memo.reset();
+         node_sink = &nested_scripts.back().nodes;
+         level_machines.push_back(&nested_scripts.back().script);
+         // Wired before the file's objects are made: its Monsters' units are made with it as
+--- a/src/core/world_session.cpp
++++ b/src/core/world_session.cpp
+@@ -178,6 +178,11 @@
+         fill(*list);
+         return MachineViews(std::move(list));
+     }
++    // Nested machine identity and layout fields are fixed on insertion.
++    // Appending or retiring invalidates this list. Existing traversals keep
++    // their snapshot alive. Keep the full comparison in validation builds.
++    if (machines_memo && !check && !machines_memo->empty() &&
++        machines_memo->front().script == &script) return MachineViews(machines_memo);
+     bool same = false;
+     if (machines_memo) {
+         const std::vector<MachineView>& had = *machines_memo;
+--- a/src/core/world_skill_events.cpp
++++ b/src/core/world_skill_events.cpp
+@@ -318,6 +318,7 @@
+         NestedScript& machine = nested_scripts[i];
+         if (machine.retired || machine.script.has_characters()) continue;
+         machine.retired = true;
++        machines_memo.reset();
+         machine.running = false;
+         // The layout goes, and its `Sound` nodes' banks with it (`CSoundBank::~CSoundBank`).
+         machine.script.release_sound_nodes();
+--- a/external/ogre/OgreMain/include/OgreRenderQueueSortingGrouping.h
++++ b/external/ogre/OgreMain/include/OgreRenderQueueSortingGrouping.h
+@@ -176,6 +176,8 @@
+     public:
+         QueuedRenderableCollection();
+ #if defined(OGRE_EGL_ARKOS)
++        // The same two containers cover sorted, grouped and merged lists.
++        bool tlEmpty() const { return mTlTouched.empty() && mSortedDescending.empty(); }
+         // mTlTouched points into this object's own map: never copied.
+         QueuedRenderableCollection(const QueuedRenderableCollection&) = delete;
+         QueuedRenderableCollection& operator=(const QueuedRenderableCollection&) = delete;
+@@ -285,6 +287,14 @@
+             bool shadowCastersNotReceivers); 
+            
+         ~RenderPriorityGroup() { }
++#if defined(OGRE_EGL_ARKOS)
++        bool tlEmpty() const
++        {
++            return mSolidsBasic.tlEmpty() && mTransparents.tlEmpty() &&
++                   mTransparentsUnsorted.tlEmpty() && mSolidsDecal.tlEmpty() &&
++                   mSolidsNoShadowReceive.tlEmpty() && mSolidsDiffuseSpecular.tlEmpty();
++        }
++#endif
+ 
+         /** Get the collection of basic solids currently queued, this includes
+             all solids when there are no shadows, or all solids which have shadow
+--- a/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
++++ b/external/ogre/OgreMain/src/OgreRenderQueueSortingGrouping.cpp
+@@ -342,6 +342,11 @@
+     //-----------------------------------------------------------------------
+     void RenderPriorityGroup::clear(void)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        // Even empty queues must retire deleted and rehashed material passes.
++        if (tlEmpty() && Pass::getPassGraveyard().empty() && Pass::getDirtyHashList().empty())
++            return;
++#endif
+         // Delete queue groups which are using passes which are to be
+         // deleted, we won't need these any more and they clutter up 
+         // the list and can cause problems with future clones
+@@ -451,6 +456,9 @@
+     //-----------------------------------------------------------------------
+     void QueuedRenderableCollection::sort(const Camera* cam)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        if (tlEmpty()) return;
++#endif
+         /// Radix sorter for accessing sort value 1 (Pass)
+         static RadixSort<RenderablePassList, RenderablePass, uint32> msRadixSorter1;
+         /// Radix sorter for sort value 2 (distance)
+--- a/external/ogre/OgreMain/src/OgreSceneManager.cpp
++++ b/external/ogre/OgreMain/src/OgreSceneManager.cpp
+@@ -1615,6 +1615,10 @@
+     {
+         RenderPriorityGroup* pPriorityGrp = pg.second;
+ 
++#if defined(OGRE_EGL_ARKOS)
++        // The map retains every layout priority used by any earlier viewport.
++        if (pPriorityGrp->tlEmpty()) continue;
++#endif
+         // Sort the queue first
+         pPriorityGrp->sort(mCameraInProgress);
+ 
+--- a/external/ogre/OgreMain/src/OgreRenderQueue.cpp
++++ b/external/ogre/OgreMain/src/OgreRenderQueue.cpp
+@@ -190,6 +190,7 @@
+     //-----------------------------------------------------------------------
+     void RenderQueue::setSplitPassesByLightingType(bool split)
+     {
++        if (mSplitPassesByLightingType == split) return;
+         mSplitPassesByLightingType = split;
+ 
+         for (auto & g : mGroups)
+@@ -206,6 +207,7 @@
+     //-----------------------------------------------------------------------
+     void RenderQueue::setSplitNoShadowPasses(bool split)
+     {
++        if (mSplitNoShadowPasses == split) return;
+         mSplitNoShadowPasses = split;
+ 
+         for (auto & g : mGroups)
+@@ -222,6 +224,7 @@
+     //-----------------------------------------------------------------------
+     void RenderQueue::setShadowCastersCannotBeReceivers(bool ind)
+     {
++        if (mShadowCastersCannotBeReceivers == ind) return;
+         mShadowCastersCannotBeReceivers = ind;
+ 
+         for (auto & g : mGroups)

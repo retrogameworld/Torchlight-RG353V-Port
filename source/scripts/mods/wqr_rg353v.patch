@@ -1,0 +1,326 @@
+--- a/src/core/world_state.h
++++ b/src/core/world_state.h
+@@ -323,6 +323,12 @@
+     std::map<std::string, std::string> monster_files;
+ 
+     bool monster_files_loaded = false;
++#if defined(TL_PLATFORM_ARKOS)
++    // Derived from the read-only unit archive, owned alongside its index.
++    // Each live actor receives its own copy of the mutable skill state.
++    std::map<std::string, std::string> spawn_mesh_paths;
++    std::map<std::string, std::vector<tl::core::LevelScript::UnitSkill>> spawn_skill_templates;
++#endif
+ 
+     /// The player character's progression and attributes (stats, level, exp, journal).
+     tl::core::CharacterProgression player_character;
+--- a/src/core/world_effects.cpp
++++ b/src/core/world_effects.cpp
+@@ -3100,17 +3100,7 @@
+ Ogre::Entity* World::spawn_unit(const std::string& unit, const ogre::Vector3& at, int64_t owner,
+                                 int level, bool champion, bool spawn_anim,
+                                 const ogre::Quaternion& facing, float scale) {
+-    // Its own numbers first: the script wants speed, radius and attacks at once.
+-    index_unit(unit);
+-    ensure_monster_index();
+-    const auto found = monster_files.find(lowered(unit));
+-    if (found == monster_files.end()) return nullptr;
+-
+-    const std::vector<uint8_t> bytes = read_resource(found->second);
+-    if (bytes.empty()) return nullptr;
+-    const tl::formats::AdmFile file = parse_data_group(bytes.data(), bytes.size());
+-    if (!file.ok) return nullptr;
+-
++    // unit_mesh_path checks the unit, index and file before returning a path.
+     const std::string mesh_path = unit_mesh_path(unit);
+     if (mesh_path.empty()) return nullptr;
+     // An id of its own, not the spawner's: `Hide` on the spawner must not reach it.
+@@ -3134,6 +3124,13 @@
+     ensure_monster_index();
+     const auto found = monster_files.find(lowered(unit));
+     if (found == monster_files.end()) return std::string();
++#if defined(TL_PLATFORM_ARKOS)
++    const auto hit = spawn_mesh_paths.find(found->first);
++    if (hit != spawn_mesh_paths.end()) {
++        view_prepare_mesh(hit->second);
++        return hit->second;
++    }
++#endif
+     const std::vector<uint8_t> bytes = read_resource(found->second);
+     if (bytes.empty()) return std::string();
+     const tl::formats::AdmFile file = parse_data_group(bytes.data(), bytes.size());
+@@ -3152,6 +3149,9 @@
+         TL_LOG_WARN("unit '%s' names no mesh at '%s.MESH'", unit.c_str(), mesh_name.c_str());
+         return std::string();
+     }
++#if defined(TL_PLATFORM_ARKOS)
++    spawn_mesh_paths.emplace(found->first, mesh_path);
++#endif
+     view_prepare_mesh(mesh_path);
+     return mesh_path;
+ }
+--- a/src/core/world_unit_skills.cpp
++++ b/src/core/world_unit_skills.cpp
+@@ -13,6 +13,10 @@
+     ensure_monster_index();
+     const auto found = monster_files.find(lowered(unit));
+     if (found == monster_files.end()) return out;
++#if defined(TL_PLATFORM_ARKOS)
++    const auto cached = spawn_skill_templates.find(found->first);
++    if (cached != spawn_skill_templates.end()) return cached->second;
++#endif
+     ensure_player_skill_files();
+     // The unit with its BASEFILE merged under it:
+     // the base's [SKILL] blocks come first.
+@@ -36,6 +40,9 @@
+         }
+         TL_LOG_INFO("skills: %s holds %zu skill(s): %s", unit.c_str(), out.size(), names.c_str());
+     }
++#if defined(TL_PLATFORM_ARKOS)
++    spawn_skill_templates.emplace(found->first, out);
++#endif
+     return out;
+ }
+ 
+--- a/src/render/particle_wrappers.cpp
++++ b/src/render/particle_wrappers.cpp
+@@ -609,6 +609,11 @@
+         set_render_queue(render_queue);
+         set_sorts(sorts);
+ 
++        technique->setMaterialName(texture_material(path)->getName());
++    }
++
++    // Share the exact name, blending and depth state with the loading pass.
++    Ogre::MaterialPtr texture_material(const std::string& path) {
+         std::string name = "tl/pu/";
+         name += path.empty() ? std::string("untextured") : path;
+         name += "/";
+@@ -624,12 +629,11 @@
+         auto& materials = Ogre::MaterialManager::getSingleton();
+         Ogre::MaterialPtr material = materials.getByName(name, context->resource_group);
+         if (material) {
+-            technique->setMaterialName(name);
+             Ogre::Pass* pass = material->getTechnique(0)->getPass(0);
+             if (pass->getNumTextureUnitStates() > 0) {
+                 pass->getTextureUnitState(0)->setScrollAnimation(u_scroll, v_scroll);
+             }
+-            return;
++            return material;
+         }
+         material = materials.create(name, context->resource_group);
+         Ogre::Pass* pass = material->getTechnique(0)->getPass(0);
+@@ -663,7 +667,7 @@
+         if (pass->getNumTextureUnitStates() > 0) {
+             pass->getTextureUnitState(0)->setScrollAnimation(u_scroll, v_scroll);
+         }
+-        technique->setMaterialName(name);
++        return material;
+     }
+ };
+ 
+@@ -1428,6 +1432,29 @@
+ }  // namespace
+ 
+ #if defined(TL_PLATFORM_ARKOS)
++void warm_combat_materials(const ParticleBuildContext& context) {
++    TechWrapper spec;
++    spec.context = &context;
++    spec.render_style = kStyleAdditive;
++    unsigned count = 0;
++    for (const char* file : {"Sequence/FineLightningGreenVert4x1.dds",
++                             "Sequence/GreyLightning2x2.dds", "Sequence/FineLightningRed4x1.dds",
++                             "Ray/ray17.dds",
++                             "Trail/trail44.dds", "Glow/ripple.dds"}) {
++        const auto path = context.resolve_texture(std::string("media/particles/Textures/") + file);
++        if (path.empty()) continue;
++        try {
++            auto material = spec.texture_material(path);
++            if (!material->isLoaded()) {
++                material->load();
++                ++count;
++            }
++        } catch (const Ogre::Exception& e) {
++            TL_LOG_WARN("combat material %s skipped: %s", file, e.what());
++        }
++    }
++    TL_LOG_INFO("combat materials warmed: %u", count);
++}
+ namespace {
+ void register_idle_candidate(const ParticleBuildContext& context, const TorchlightParticle& out);
+ }  // namespace
+@@ -2207,6 +2234,7 @@
+ void destroy_torchlight_particle(Ogre::SceneManager*, TorchlightParticle&) {}
+ #if defined(TL_PLATFORM_ARKOS)
+ void sweep_idle_torchlight_particles() {}
++void warm_combat_materials(const ParticleBuildContext&) {}
+ void wpb_poll_emission_scale() {}
+ #endif
+ 
+--- a/src/render/renderer.cpp
++++ b/src/render/renderer.cpp
+@@ -3402,6 +3402,9 @@
+ // The baked pieces keep their entities, hidden: ground_under() and
+ // apply_scenery_fill() read them, and StaticGeometry takes the materials the
+ // sub-entities carry, so every pass edit made to them still applies.
++#if defined(TL_PLATFORM_ARKOS)
++void warm_combat_materials(const ParticleBuildContext&);
++#endif
+ void Renderer::Impl::bake_static_scenery() {
+     if (!scene || static_scenery != nullptr) return;
+ 
+@@ -3416,10 +3419,14 @@
+         set.geometry =
+             scene->createStaticGeometry(std::string(set.name) + std::to_string(++baked_sets));
+         const char* region = std::getenv("TL_REGION");
+-        const float side = region ? std::atof(region) : 32.0f;
++        // Preserve the authored pre/post queues and town layout. In the
++        // dungeon, align opaque batches around room centres, not their axes.
++        const bool rooms = dungeon_active && !level_is_town && &set == &sets[1];
++        const float side = region ? std::atof(region) : (rooms ? 24.0f : 32.0f);
++        const float offset = rooms && !region ? -0.5f * side : 0.0f;
+         if (side >= 16 && side < 1000) {
+             set.geometry->setRegionDimensions(Ogre::Vector3(side, 1000, side));
+-            set.geometry->setOrigin(Ogre::Vector3(0, -500, 0));
++            set.geometry->setOrigin(Ogre::Vector3(offset, -500, offset));
+         }
+         set.geometry->setRenderQueueGroup(static_cast<Ogre::uint8>(set.queue));
+     }
+@@ -3453,6 +3460,43 @@
+         tl::core::keep_responsive();
+     }
+     static_scenery = sets[1].geometry;
++#if defined(TL_PLATFORM_ARKOS)
++    if (dungeon_active && !level_is_town) {
++        ParticleBuildContext context;
++        context.resource_group = kGameGroup;
++        context.resolve_texture = [](const std::string& name) {
++            return renderer_detail::resolve_archive_path_quiet(name);
++        };
++        warm_combat_materials(context);
++        // Only warm short entrance clips from actors already present on
++        // this floor. Do not link, play, seed or roll any animation here.
++        std::set<std::string> folders;
++        for (const auto& entry : scene_units) {
++            const auto dir = dir_of_asset(entry.second.mesh);
++            if (!dir.empty()) folders.insert(dir);
++        }
++        unsigned loaded = 0;
++        for (const auto& dir : folders) {
++            if (loaded == 20) break;
++            for (const auto& path : archive_paths_under(dir, ".skeleton")) {
++                const auto leaf = lowered(path.substr(path.find_last_of('/') + 1));
++                if (leaf.find("spawn") != 0 && leaf.find("jump_down") != 0 &&
++                    leaf.find("jump_land") != 0) continue;
++                try {
++                    auto& skel = Ogre::SkeletonManager::getSingleton();
++                    if (!skel.resourceExists(path, kGameGroup)) {
++                        skel.load(path, kGameGroup);
++                        if (++loaded == 20) break;
++                    }
++                } catch (const Ogre::Exception& e) {
++                    TL_LOG_WARN("entrance clip %s skipped: %s", path.c_str(), e.what());
++                }
++            }
++        }
++        TL_LOG_INFO("entrance clips warmed: %u", loaded);
++        tl::core::keep_responsive();
++    }
++#endif
+ 
+     TL_LOG_INFO(
+         "static scenery: %zu / %zu / %zu room piece(s) baked into stgeompre_ / stgeom_ / "
+--- a/src/core/script.h
++++ b/src/core/script.h
+@@ -2746,7 +2746,9 @@
+     std::vector<int64_t> update_order_;
+     /// PORT: `update_order_` without the descriptors whose per-frame update does nothing here
+     /// (`updates_each_frame`), for `update` to walk.
+-    std::vector<int64_t> frame_order_;
++    // A spawn can shift indices. Keep the stable id as the authority.
++    struct FrameEntry { int64_t id; size_t slot; };
++    std::vector<FrameEntry> frame_order_;
+     static bool updates_each_frame(uint32_t type);
+     void build_update_order();
+     /// `level_activated`'s `Unit Spawner` and `Monster` turns.
+--- a/src/core/script.cpp
++++ b/src/core/script.cpp
+@@ -997,7 +997,7 @@
+     }
+     for (int64_t id : update_order_) {
+         const Object* o = find(id);
+-        if (o != nullptr && updates_each_frame(o->type)) frame_order_.push_back(id);
++        if (o != nullptr && updates_each_frame(o->type)) frame_order_.push_back({id, size_t(o - objects_.data())});
+     }
+ }
+ 
+@@ -5159,7 +5159,15 @@
+     // `CLevel::updateLayouts`: the
+     // descriptors in order. Every type this switch acts on is in `updates_each_frame`.
+     for (size_t i = 0; i < frame_order_.size(); ++i) {
+-        Object* o = find(frame_order_[i]);
++        auto& entry = frame_order_[i];
++        // Reallocation preserves the offset. Removal may shift it, so
++        // revalidate before use. Hold no reference across an event.
++        if (entry.slot >= objects_.size() || objects_[entry.slot].id != entry.id) {
++            const auto it = index_.find(entry.id);
++            if (it == index_.end()) continue;
++            entry.slot = it->second;
++        }
++        Object* o = &objects_[entry.slot];
+         if (o == nullptr) continue;
+         switch (o->type) {
+             case type::kTimeline:
+--- a/src/render/renderer_effects.cpp
++++ b/src/render/renderer_effects.cpp
+@@ -1818,7 +1818,8 @@
+     Ogre::Entity* entity = place_mesh(placement);
+     if (entity == nullptr) return nullptr;
+ 
+-    const bool armed = stats_for_unit(unit).armed;
++    const auto held = stats_for_unit(unit);
++    const bool armed = held.armed;
+     Ogre::AnimationState* started = nullptr;
+     play_scene_animation(entity, mesh_path, kUnitIdleAnimation, /*loops=*/true, 1.0f,
+                          /*optional=*/true, &started, armed);
+@@ -1830,7 +1831,6 @@
+     scene_units_changed = true;
+     {
+         // The authored hands; a rolled one goes on later (`sync_unit_equipment`).
+-        const tl::core::UnitStats held = stats_for_unit(unit);
+         equip_unit_items(entity, unit, held.right_hand, held.left_hand);
+         apply_render_always(entity, held.render_always);
+         // `CCharacter::loadModel`: `setRenderBehind` with `RENDERBEHIND`;
+@@ -1841,7 +1841,7 @@
+ 
+     // And its entrance, over the idle (`SceneUnit::animation`, which step_fidgets() returns
+     // to). Its sound is the animation's own `PLAYSOUND` key (step_unit_sounds()).
+-    if (spawn_anim && begin_spawn_animation(entity, mesh_path, stats_for_unit(unit))) {
++    if (spawn_anim && begin_spawn_animation(entity, mesh_path, held)) {
+         const Fidget& f = fidgets[entity];
+         placed->second.playing = f.playing;
+         placed->second.playing_state = f.state;
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,9 @@
+ cmake_minimum_required(VERSION 3.13)
+ project(torchlight-switch CXX C)
++# Use matching cross-module optimization in the engine and renderer.
++if (TL_ARKOS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -flto=12 -fno-semantic-interposition -fno-math-errno")
++endif()
+ 
+ # One tree, three targets, selected by toolchain file. devkitPro's Switch.cmake
+ # sets NINTENDO_SWITCH, the NDK's android.toolchain.cmake sets ANDROID (the phone
+--- a/external/ogre/CMakeLists.txt
++++ b/external/ogre/CMakeLists.txt
+@@ -64,6 +64,10 @@
+ endif ()
+ 
+ project(OGRE VERSION 14.5.2)
++# Use matching cross-module optimization in the engine and renderer.
++if (OGRE_EGL_ARKOS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -flto=12 -fno-semantic-interposition -fno-math-errno")
++endif()
+ 
+ # extra version info
+ set(OGRE_VERSION_SUFFIX "")

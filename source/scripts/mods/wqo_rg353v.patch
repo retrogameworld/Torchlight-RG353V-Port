@@ -1,0 +1,197 @@
+--- a/external/ogre/RenderSystems/GLES2/include/OgreGLES2StateCacheManager.h
++++ b/external/ogre/RenderSystems/GLES2/include/OgreGLES2StateCacheManager.h
+@@ -45,8 +45,14 @@
+         /// TL wpb: mActiveVertexArray / mActiveTextureUnit are what GL holds (else unknown).
+         bool mTlVaoKnown = false;
+         bool mTlUnitKnown = false;
++        // Only nonzero 2D names are cached. A zero slot always takes the real bind.
++        GLuint mTlBound2D[OGRE_MAX_TEXTURE_LAYERS] = {};
+     public:
+-        void tlInvalidate() { mTlVaoKnown = false; mTlUnitKnown = false; }
++        void tlInvalidate() {
++            mTlVaoKnown = false;
++            mTlUnitKnown = false;
++            for (GLuint& id : mTlBound2D) id = 0;
++        }
+ #endif
+     public:
+         GLES2StateCacheManager(void);
+--- a/external/ogre/RenderSystems/GLES2/src/OgreGLES2StateCacheManager.cpp
++++ b/external/ogre/RenderSystems/GLES2/src/OgreGLES2StateCacheManager.cpp
+@@ -84,6 +84,9 @@
+ 
+         OGRE_CHECK_GL_ERROR(glClearDepthf(mClearDepth));
+ 
++#if defined(OGRE_EGL_ARKOS)
++        tlInvalidate();
++#endif
+         OGRE_CHECK_GL_ERROR(glBindTexture(GL_TEXTURE_2D, 0));
+ 
+         OGRE_CHECK_GL_ERROR(glBindBuffer(GL_ARRAY_BUFFER, 0));
+@@ -126,7 +129,7 @@
+         mActiveVertexArray = 0;
+ #if defined(OGRE_EGL_ARKOS)
+         mTlVaoKnown = false;
+-        mTlUnitKnown = false;
++        tlInvalidate();
+ #endif
+ 
+ #ifdef OGRE_ENABLE_STATE_CACHE
+@@ -223,6 +226,9 @@
+ 
+     void GLES2StateCacheManager::invalidateStateForTexture(GLuint texture)
+     {
++#if defined(OGRE_EGL_ARKOS)
++        for (GLuint& id : mTlBound2D) if (id == texture) id = 0;
++#endif
+ #ifdef OGRE_ENABLE_STATE_CACHE
+         mTexUnitsMap.erase(texture);
+ #endif
+@@ -264,6 +270,17 @@
+     void GLES2StateCacheManager::bindGLTexture(GLenum target, GLuint texture)
+     {
+         mLastBoundTexID = texture;
++#if defined(OGRE_EGL_ARKOS)
++        // Consecutive materials often share the two projector textures. Keep
++        // their bindings local to this context and forget deleted GL names.
++        if (kTlWpbState && mTlUnitKnown && target == GL_TEXTURE_2D &&
++            mActiveTextureUnit < OGRE_MAX_TEXTURE_LAYERS)
++        {
++            GLuint& bound = mTlBound2D[mActiveTextureUnit];
++            if (texture && bound == texture) return;
++            bound = texture;
++        }
++#endif
+         
+         // Update GL
+         OGRE_CHECK_GL_ERROR(glBindTexture(target, texture));
+--- a/src/render/renderer_player.cpp
++++ b/src/render/renderer_player.cpp
+@@ -1453,7 +1453,8 @@
+ void Renderer::Impl::step_hud_visibility() {
+     if (!player_control) return;
+     const bool scene =
+-        hud.letterboxed() || quest_dialog.visible() || script_dialog_open() || !talk_unit.empty();
++        hud.letterboxed() || quest_dialog.visible() || script_dialog_open() || !talk_unit.empty() ||
++        inventory_menu.visible();
+     // DIVERGENCE: the conversation's end lets the unit go as well -
+     // no window, no vendor screen, no line over its head, no walk still on
+     // its way to it.
+--- a/src/render/renderer_items.cpp
++++ b/src/render/renderer_items.cpp
+@@ -1699,7 +1699,9 @@
+                 shown = shown || object->getVisible();
+             }
+         }
+-        const bool at_once = !step.start && (step.at_once || !shown);
++        // A floating quest glyph cannot fade over a corpse like smoke or fire.
++        const bool glyph = trigger.theme && trigger.theme->name.compare(0, 6, "QUEST ") == 0;
++        const bool at_once = !step.start && (step.at_once || !shown || glyph);
+         if (step.start || at_once) {
+             for (Ogre::SceneNode* holder : drawn.holders) holder->setVisible(step.start);
+         }
+@@ -1725,7 +1727,7 @@
+     // attached particle's node follows its bone, turning unless it `FOLLOWS`; an unattached
+     // one that `FOLLOWS` moves to the bone's place, unturned.
+     Ogre::SceneNode* unit_node = entity != nullptr ? entity->getParentSceneNode() : nullptr;
+-    if (unit_node == nullptr || !entity->hasSkeleton()) return;
++    if (!state.shown || unit_node == nullptr || !entity->hasSkeleton()) return;
+     Ogre::SkeletonInstance* skeleton = entity->getSkeleton();
+     for (const tl::core::ThemeParticleTrigger& trigger : state.triggers.triggers()) {
+         if (trigger.particle < 0 || !trigger.bone_found) continue;
+--- a/src/render/renderer_world.cpp
++++ b/src/render/renderer_world.cpp
+@@ -922,6 +922,11 @@
+                 std::remove_if(owned.begin(), owned.end(),
+                                [entity](const SpawnedUnit& u) { return u.entity == entity; }),
+                 owned.end());
++        }
++        // The automap owns the billboards. Dropping only the tracking record
++        // leaves an orphaned marker at the despawn point until the map resets.
++        for (const UnitIcon& icon : unit_icons) {
++            if (icon.entity == entity) automap.set_npc_icon_visible(icon.billboard, false);
+         }
+         unit_icons.erase(std::remove_if(unit_icons.begin(), unit_icons.end(),
+                                         [entity](const UnitIcon& i) { return i.entity == entity; }),
+--- a/external/ogre/OgreMain/include/OgreStaticGeometry.h
++++ b/external/ogre/OgreMain/include/OgreStaticGeometry.h
+@@ -186,6 +186,11 @@
+             IndexData* mIndexData;
+             /// Maximum vertex indexable
+             size_t mMaxVertexIndex;
++#if defined(OGRE_EGL_ARKOS)
++            // Bounds of this material's merged vertices in region-local space.
++            AxisAlignedBox mTlBounds;
++            friend class MaterialBucket;
++#endif
+         public:
+             GeometryBucket(MaterialBucket* parent, const VertexData* vData, const IndexData* iData);
+             virtual ~GeometryBucket();
+--- a/external/ogre/OgreMain/src/OgreStaticGeometry.cpp
++++ b/external/ogre/OgreMain/src/OgreStaticGeometry.cpp
+@@ -1228,6 +1228,19 @@
+         iend =  mGeometryBucketList.end();
+         for (i = mGeometryBucketList.begin(); i != iend; ++i)
+         {
++#if defined(OGRE_EGL_ARKOS)
++            // A visible region can contain entire material batches outside the
++            // view. Test the positions actually uploaded. Keep the region's
++            // transform and a small margin for rounding at the screen edge.
++            if (region->mCamera && (*i)->mTlBounds.isFinite())
++            {
++                AxisAlignedBox bounds = (*i)->mTlBounds;
++                bounds.transform(region->_getParentNodeFullTransform());
++                const Vector3 margin(0.10f, 0.10f, 0.10f);
++                bounds.setExtents(bounds.getMinimum() - margin, bounds.getMaximum() + margin);
++                if (!region->mCamera->isVisible(bounds)) continue;
++            }
++#endif
+             queue->addRenderable(*i, group);
+         }
+ 
+@@ -1513,6 +1526,9 @@
+                                 geom->position;
+                             // Adjust for region centre
+                             tmp -= regionCentre;
++#if defined(OGRE_EGL_ARKOS)
++                            mTlBounds.merge(tmp);
++#endif
+                             *pDstReal++ = tmp.x;
+                             *pDstReal++ = tmp.y;
+                             *pDstReal++ = tmp.z;
+--- a/src/render/renderer_sound.cpp
++++ b/src/render/renderer_sound.cpp
+@@ -2,6 +2,8 @@
+ // Split from renderer.cpp; the shared
+ // declarations are in renderer_impl.h.
+ #include "core/sound_object.h"
++#include <dirent.h>
++#include <strings.h>
+ #include "core/unit_stats_reader.h"
+ #include "render/renderer_impl.h"
+ 
+@@ -141,6 +143,24 @@
+     }
+     std::string full = config.game_data;
+     if (!full.empty() && full.back() != '/' && full.back() != '\\') full += '/';
++    // The extracted soundtrack sits outside pak.zip. Some ArkOS mounts
++    // resolve TOWN.OGG via its short name but reject town.ogg. Preserve
++    // mod and exact-path priority. Look up just this track on a miss.
++    if (tail.size() > 6 && strncasecmp(tail.c_str(), "music/", 6) == 0 &&
++        tail.find_first_of("/\\", 6) == std::string::npos && !is_file(full + tail)) {
++        const std::string folder = full + "music/";
++        if (DIR* dir = opendir(folder.c_str())) {
++            std::string match;
++            while (const dirent* entry = readdir(dir)) {
++                if (entry->d_name[0] != '.' && strcasecmp(entry->d_name, tail.c_str() + 6) == 0) {
++                    match = entry->d_name;
++                    break;
++                }
++            }
++            closedir(dir);
++            if (!match.empty()) return folder + match;
++        }
++    }
+     return full + tail;
+ }
+ 
