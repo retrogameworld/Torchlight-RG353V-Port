@@ -17,7 +17,6 @@ The results include both the rendering setting change and engine optimizations.
 
 The share of frames taking longer than 33.33 ms fell from 43% to 22% in the Tomb and from 51% to 15%
 in Black Palace. Attack timing varies between runs. The handheld also throttled under sustained load.
-Expect occasional dips below 30 fps. For smoother edges, set `scene_msaa=4` at a cost to frame rate.
 
 The engine groups dungeon scenery in 24-unit cells, caches mesh paths and skill templates, and prepares
 six common combat materials and up to 20 entrance animations while loading each floor. OGRE and the engine

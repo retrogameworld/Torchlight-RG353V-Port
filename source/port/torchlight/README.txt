@@ -28,13 +28,6 @@ INSTALL
   are kept as they were in setup/original.zip. After that the game starts straight away. It runs the setup
   again by itself if you copy in a different pak.zip.
 
-UPGRADING TO v1.0.7
-  The updater keeps config.txt. For the new performance settings, edit these lines in torchlight/config.txt
-  while the game is closed, then restart it.
-    frame_lock=60
-    scene_msaa=0
-  Set scene_msaa=4 if you prefer smoother edges. Crowded fights can still dip below 30 fps.
-
 UPDATING
   With Wi-Fi on, hold L1 while starting Ports > Torchlight: it checks GitHub for a newer version and installs
   it. Your pak.zip, music, saves (save/) and settings (config.txt) stay.
